@@ -17,7 +17,7 @@ try { const theme = localStorage.getItem("theme"); if (theme) document.documentE
   :root { --fg: #222; --bg: #fff; }
   @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --fg: #ddd; --bg: #190c09; } }
   :root[data-theme="dark"] { --fg: #ddd; --bg: #190c09; }
-  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--fg);
+  html, body { margin: 0; height: 100%; overflow: hidden; touch-action: none; /* no pinch or double-tap zoom */ background: var(--bg); color: var(--fg);
     font: 16px/1.4 "CMU Typewriter", ui-monospace, monospace; }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block;
     touch-action: none; cursor: crosshair; }
