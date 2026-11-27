@@ -36,12 +36,15 @@ try { const theme = localStorage.getItem("theme"); if (theme) document.documentE
   .edge:nth-of-type(3) { left: 8px; transform: translateY(-50%) rotate(180deg); }
   .edge:nth-of-type(4) { right: 8px; transform: translateY(-50%); }
   #help { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: max-content;
-    max-width: calc(100vw - 96px); box-sizing: border-box; padding: min(18px, 4vw) min(26px, 5vw);
-    font-size: min(22px, 5.4vw);
+    max-width: calc(100vw - 80px); box-sizing: border-box; padding: min(18px, 4vw) min(26px, 5vw);
+    font-size: min(22px, 3.8vw);
     background: var(--bg); border: 1px solid var(--fg); pointer-events: none; transition: opacity 0.6s; }
   #help p { margin: 4px 0; }
   #help.gone { opacity: 0; }
   #help #pitch { margin-top: 1em; font-size: 0.8em; opacity: 0.7; }
+  #pitch b { white-space: nowrap; }
+  .phone { display: none; }
+  @media (max-width: 600px) { .phone { display: inline; } }
   .whole { white-space: nowrap; }
   body.narrow #bar { flex-direction: column; align-items: flex-end; } /* demo.js fit */
 </style>
@@ -64,7 +67,7 @@ try { const theme = localStorage.getItem("theme"); if (theme) document.documentE
   <p>click to emit a source</p>
   <p>click &amp; drag to draw an obstacle</p>
   <p>click an edge label to change its boundary condition</p>
-  <p id="pitch"><span id="score"></span>want even higher scores? (our highscore: <b>1000 B dofs/s</b>) try <b>pip install cuwave</b></p>
+  <p id="pitch"><span id="score"></span>want even higher scores?<br class="phone"> (our highscore: <b>1000 B dofs/s</b>)<br class="phone"> try <b>pip install cuwave</b></p>
 </div>
 <noscript><p style="padding: 16px">The demo needs JavaScript and WebAssembly.</p></noscript>
 <script src="gpu.js"></script>
