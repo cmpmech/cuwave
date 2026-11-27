@@ -8,7 +8,7 @@ if [ "${1:-}" = native ]; then OUT=${OUT:-.}; else OUT=.; fi
 mkdir -p "$OUT"
 
 SPACE_ORDER=${SPACE_ORDER:-4}
-POOL="Math.min(8, Math.max(1, (navigator.hardwareConcurrency || 2) >> 1))" # demo.js asks the same
+POOL="navigator.hardwareConcurrency || 2" # demo.js asks the same
 FLAGS="-std=c++17 -O3 -ffp-contract=off -w -DNDIM=2 -DUSE_FLOAT -DUSE_DAMPING -DUSE_DOMAIN -DDIRICHLET_FACES=0"
 EXPORTS="_configure,_boundary,_rebuild,_repaint,_origin,_resize,_stride,_extent,_field,_walls"
 EXPORTS="$EXPORTS,_codes,_dampings,_coefficient,_radius,_burst,_advance,_plan,_clear"

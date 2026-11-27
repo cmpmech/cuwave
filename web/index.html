@@ -64,7 +64,7 @@ try { const theme = localStorage.getItem("theme"); if (theme) document.documentE
   <p>click to emit a source</p>
   <p>click &amp; drag to draw an obstacle</p>
   <p>click an edge label to change its boundary condition</p>
-  <p id="pitch"><span id="faster">want it about 100&times; faster? on an NVIDIA GPU:<br></span><b>pip install cuwave <span class="whole">cupy-cuda12x</span></b></p>
+  <p id="pitch"><span id="score"></span>(our highscore: <b>1000 B dofs/s</b>)<br>want even higher scores? try <b>pip install cuwave</b></p>
 </div>
 <noscript><p style="padding: 16px">The demo needs JavaScript and WebAssembly.</p></noscript>
 <script src="gpu.js"></script>

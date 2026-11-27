@@ -22,7 +22,7 @@ const BUDGET = 0.6; // share of a frame the solver may take
 const SMALLEST = 2; // finest CPU cell, CSS px
 const SETTLE = 1200; // ms the animation runs on the empty field before input
 const BEHIND = 0.85; // share of the due steps below which the grid coarsens
-const THREADS = Math.min(8, Math.max(1, (navigator.hardwareConcurrency || 2) >> 1));
+const THREADS = navigator.hardwareConcurrency || 2; // every logical core, build.sh pools the same
 // interaction
 const BRUSH = 10; // wall radius, CSS px
 const DRAG = 6; // CSS px a press moves before it draws instead of a burst
@@ -80,7 +80,6 @@ async function start(module) {
   modes.forEach((mode, face) => solver._boundary(face, mode));
   rate = backend.name === "webgpu" ? await calibrateGpu() : await calibrate(threads);
   cell = cellSize();
-  document.getElementById("faster").hidden = backend.name === "webgpu"; // 100x is against the CPU
   applyTheme();
   resize();
   dark.addEventListener("change", applyTheme);
@@ -208,7 +207,18 @@ function resize(scale = 1) {
   backend.view(rows, cols, cell * dpr, theme.limit, lut, wallColor);
   pace.due = pace.done = 0;
   redraw = true;
+  score();
   fit();
+}
+
+// the burst's frequency, the grid and its node updates a second, in the instructions
+function score() {
+  const si = (x) => (x >= 1e9 ? `${(x / 1e9).toFixed(1)} B` : `${(x / 1e6).toFixed(0)} M`);
+  const f = (SPEED * Math.hypot(innerWidth, innerHeight)) / (lambda * cell);
+  const bold = (text) => `<b>${text}</b>`;
+  document.getElementById("score").innerHTML =
+    `congrats, your hardware resolves ${bold(`f = ${f.toFixed(0)} Hz`)} on ${bold(`${cols}&times;${rows}`)} nodes, ` +
+    `amounting to ${bold(`${si(rows * cols * stepsPerSecond)} dofs/s`)}<br>`;
 }
 
 // a coarser grid where a second of stepping fell behind, at the rate the
