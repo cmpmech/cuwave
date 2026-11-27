@@ -211,14 +211,16 @@ function resize(scale = 1) {
   fit();
 }
 
-// the burst's frequency, the grid and its node updates a second, in the instructions
+// the burst's frequency, the grid and its node updates a second on the whole
+// screen, which the cell is sized for, so the score does not shrink with the window
 function score() {
   const si = (x) => (x >= 1e9 ? `${(x / 1e9).toFixed(1)} B` : `${(x / 1e6).toFixed(0)} M`);
-  const f = (SPEED * Math.hypot(innerWidth, innerHeight)) / (lambda * cell);
+  const r = Math.ceil(screen.height / cell), c = Math.ceil(screen.width / cell);
+  const speed = SPEED * Math.hypot(screen.width, screen.height); // CSS px a second
   const bold = (text) => `<b>${text}</b>`;
   document.getElementById("score").innerHTML =
-    `congrats, your hardware resolves ${bold(`f = ${f.toFixed(0)} Hz`)} on ${bold(`${cols}&times;${rows}`)} nodes, ` +
-    `amounting to ${bold(`${si(rows * cols * stepsPerSecond)} dofs/s`)}<br>`;
+    `congrats, your hardware resolves ${bold(`f = ${(speed / (lambda * cell)).toFixed(0)} Hz`)} ` +
+    `on ${bold(`${c}&times;${r}`)} nodes, amounting to ${bold(`${si((r * c * speed) / (cell * COURANT))} dofs/s`)}<br>`;
 }
 
 // a coarser grid where a second of stepping fell behind, at the rate the
