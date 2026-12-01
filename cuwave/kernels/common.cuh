@@ -7,6 +7,7 @@
 //   STAG_COEFFS
 //   NODE_CLOSURE, HALF_CLOSURE, NODE_SPAN, HALF_SPAN, NODE_ROWS_C, HALF_ROWS_C
 //   DIRICHLET_FACES (default 0)
+//   DAMPING_GRADIENT
 
 #ifdef USE_FLOAT
 typedef float real_t;
@@ -468,7 +469,12 @@ __global__ void adjoint_excitation_kernel(
     real_t *__restrict__ l2, const real_t *__restrict__ signal,
     const int offset, const int *__restrict__ lin_index, const int num_sensors,
     const real_t *__restrict__ weight, real_t *__restrict__ g_mass,
-    const real_t *__restrict__ u1, const real_t mf) {
+    const real_t *__restrict__ u1, const real_t mf
+#ifdef DAMPING_GRADIENT
+    ,
+    real_t *__restrict__ g_damp, const real_t md, const int length
+#endif
+) {
   const int idx = blockIdx.x * blockDim.x + threadIdx.x;
   if (idx < num_sensors) {
     const int n = lin_index[idx];
@@ -476,6 +482,9 @@ __global__ void adjoint_excitation_kernel(
     atomicAdd(&l2[n], load);
     // the injected load is part of the second time difference of lambda
     atomicAdd(&g_mass[n], -mf * u1[n] * load);
+#ifdef DAMPING_GRADIENT
+    atomicAdd(&g_damp[n % length], -md * u1[n] * load); // and of the first
+#endif
   }
 }
 

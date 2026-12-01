@@ -40,7 +40,12 @@ A `Relaxation` is pinned where it can fail independently: the fit against its ow
 complex modulus at the frequencies the step sees, a plane wave between two receivers of
 a 1D line against the target Q and the reference phase speed, and its adjoint as the
 exact transpose (a linear objective, so the forward impulse responses are the oracle at
-round-off) and against finite differences for the material gradient.
+round-off) and against finite differences for the material gradient. A nodal
+`attenuation` scales the body's weights, so a uniform one is pinned to a body whose
+weights are scaled by hand. The gradients `Simulation.gradients` asks for are pinned
+against finite differences of their fields: the damping one on the pair and the fused
+step, the attenuation one over both walls, two orders, plane stress and 3D, since it
+pairs the relaxation's correction with the forward strains on every stress point.
 """
 
 import itertools
@@ -495,6 +500,55 @@ class GradientTest(unittest.TestCase):
                     self._check(sim, [(6, 9), (12, 12), (1, 10), (22, 11), (1, 1)])
         sim = _sim((16, 15, 17), N=50, space_order=4, relaxation=RELAXATION)
         self._check(sim, [(6, 6, 7), (1, 6, 7), (12, 5, 8)])
+
+    def _check_field(self, sim, name, nodes, tol=1e-6):
+        """`sensitivity`'s gradient with respect to the field `name` against finite differences of it."""
+        source, sensors, indicator, objective = _problem(sim)
+
+        def cost_of(field):
+            moved = replace(sim, **{name: field})
+            return objective(simulate(moved, source, indicator, sensors=sensors)[1])[0]
+
+        _, grads, _, _ = sensitivity(sim, source, indicator, sensors, objective)
+        reference = _finite_difference(cost_of, getattr(sim, name), nodes)
+        adjoint = np.array([float(grads[name][node]) for node in nodes])
+        error = np.abs(adjoint - reference).max() / np.abs(reference).max()
+        self.assertLess(error, tol)
+
+    def _damped(self, sim):
+        """`sim` damped to a beta of 0.015 to 0.045 that varies node by node, its gradient asked for."""
+        _, _, indicator, _ = _problem(sim)
+        scale = cp.asarray(np.random.default_rng(3).random(sim.Nx_padded) + 0.5)
+        field = 0.06 / sim.dt / sim.inverse_inertia(indicator) * scale
+        return replace(sim, damping=field.astype(sim.dtype), gradients=("damping",))
+
+    def test_the_damping_gradient_matches_finite_differences(self):
+        nodes = [(6, 9), (12, 12), (1, 10), (22, 11), (1, 1), (14, 15)]
+        for boundary, order in ((Traction, 2), (Traction, 4), (Clamped, 4)):
+            for fused in (False, True) if ON_GPU else (False,):  # fused: GPU only
+                with self.subTest(boundary=boundary, order=order, fused=fused):
+                    sim = _sim((24, 26), space_order=order, boundary=boundary)
+                    with mock.patch.object(ElasticWave, "_fuses_pair", lambda _: fused):
+                        self._check_field(self._damped(sim), "damping", nodes)
+        sim = self._damped(_sim((16, 15, 17), N=50, space_order=4))
+        self._check_field(sim, "damping", [(6, 6, 7), (1, 6, 7), (12, 5, 8)])
+
+    def test_the_attenuation_gradient_matches_finite_differences(self):
+        rng = np.random.default_rng(5)
+        nodes = [(6, 9), (12, 12), (1, 10), (22, 11), (1, 1), (14, 15)]
+        cases = [
+            ((24, 26), dict(space_order=order, boundary=boundary), nodes)
+            for boundary in (Traction, Clamped)
+            for order in (2, 4)
+        ]
+        cases.append(((24, 26), dict(space_order=4, plane="stress"), nodes))
+        cases.append(((16, 15, 17), dict(N=50, space_order=4), [(6, 6, 7), (1, 6, 7)]))
+        for Nx, options, at in cases:
+            with self.subTest(Nx=Nx, **options):
+                sim = _sim(Nx, relaxation=RELAXATION, **options)
+                field = cp.asarray(0.5 + rng.random(sim.Nx_padded), dtype=sim.dtype)
+                sim = replace(sim, attenuation=field, gradients=("attenuation",))
+                self._check_field(sim, "attenuation", at)
 
     def test_a_ghost_node_carries_no_gradient(self):
         sim = _sim((24, 26))
@@ -1021,6 +1075,35 @@ class RelaxationTest(unittest.TestCase):
         sim = _sim((30, 30), N=1)
         with self.assertRaises(ValueError):
             replace(sim, relaxation=Relaxation(20.0, (2.0, 1.0 / sim.dt), 6.0))
+
+    def test_an_attenuation_scales_the_weights_of_the_body(self):
+        sim = _sim((24, 26), space_order=4, relaxation=RELAXATION)
+        source, sensors, indicator, _ = _problem(sim)
+        for scale in (1.0, 2.0, 0.0):
+            with self.subTest(scale=scale):
+                field = cp.full(sim.Nx_padded, scale, dtype=sim.dtype)
+                scaled = replace(sim, attenuation=field)
+                # the same body with its weights scaled by hand, the field left unset
+                weighted = replace(sim)
+                rates, weights, unrelaxed = sim.zener
+                weighted.zener = type(sim.zener)(rates, scale * weights, unrelaxed)
+                a = simulate(scaled, source, indicator, sensors=sensors)[1]
+                b = simulate(weighted, source, indicator, sensors=sensors)[1]
+                error = float(cp.abs(a - b).max() / cp.abs(b).max())
+                self.assertLess(error, 1e-13)
+
+    def test_an_attenuation_needs_a_relaxation_the_padded_grid_and_no_sign(self):
+        sim = _sim((24, 26), N=1, relaxation=RELAXATION)
+        ones = cp.ones(sim.Nx_padded, dtype=sim.dtype)
+        for bad in (
+            dict(relaxation=None, attenuation=ones),
+            dict(attenuation=ones[1:]),
+            dict(attenuation=-ones),
+            dict(attenuation=ones * cp.nan),
+            dict(gradients=("attenuation",)),
+        ):
+            with self.subTest(bad=list(bad)), self.assertRaises(ValueError):
+                replace(sim, **bad)
 
 
 if __name__ == "__main__":

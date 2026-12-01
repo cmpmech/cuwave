@@ -211,9 +211,13 @@ def _subdomain(sim: Simulation, k: int, team: Team) -> Simulation:
     g0, g1 = team.bounds[k][:2]
     device = team.devices[k]
     arrays = {}
-    for name in ("damping", "domain", "dirichlet"):
+    for name in ("damping", "domain", "dirichlet", "attenuation"):
+        if not hasattr(sim, name):
+            continue  # a field of some equations only
         value = getattr(sim, name)
         arrays[name] = None if value is None else _move(value[g0:g1], device)
+
+    # the pml on the outer faces only, the cut ones left to the halo
     pml = sim.pml
     if pml is not None:
         cut = {0} if k else set()

@@ -1,6 +1,7 @@
 // Prepended by wave.compile_kernels: stencils.preamble, then common.cuh.
 // Compile-time configuration this file responds to:
 //   NDIM = 1 | 2 | 3
+//   DAMPING_GRADIENT
 
 #ifndef RADIUS
 #define RADIUS 1 // default order 2
@@ -113,18 +114,30 @@ gradient_kernel(real_t *__restrict__ g_mass, real_t *__restrict__ g_cell,
                 const real_t *__restrict__ u0, const real_t *__restrict__ u1,
                 const real_t *__restrict__ u2, const real_t *__restrict__ l1,
                 const real_t *__restrict__ stencil, const real_t mass_factor,
+#ifdef DAMPING_GRADIENT
+                real_t *__restrict__ g_damp, const real_t md,
+#endif
                 const int cs, AXIS_PARAMS) {
   INTERIOR_OR_RETURN;
   AXIS_GEOM;
 
   // dJ/dmass: no neighbour and no material load
   real_t acc = (real_t)0;
+#ifdef DAMPING_GRADIENT
+  real_t first = (real_t)0; // and dJ/ddamping, against the first difference
+#endif
 #pragma unroll
   for (int i = 0; i < NDIM; ++i) {
     const int n = i * cs + idx;
     acc += l1[n] * (u2[n] - 2.f * u1[n] + u0[n]);
+#ifdef DAMPING_GRADIENT
+    first += l1[n] * (u2[n] - u0[n]);
+#endif
   }
   g_mass[idx] -= mass_factor * acc;
+#ifdef DAMPING_GRADIENT
+  g_damp[idx] -= md * first;
+#endif
 
   // dJ/dcell: the cell stencil paired between the forward and adjoint fields
   int radius;

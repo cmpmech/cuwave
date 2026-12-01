@@ -37,6 +37,7 @@ From those it derives everything the kernels are launched and compiled with: so 
 | domain | `domain` | a nodal mask of the physical domain, `None` for the whole box: its tiles alone are stepped and its wall is a zero-flux staircase, see [scalar](scalar.md), the one family that takes it |
 | held nodes | `dirichlet` | a nodal mask held at zero and never stepped, the cells onto it left open onto a zero at their midpoint: a homogeneous Dirichlet wall or obstacle, anywhere in the box |
 | devices | `devices=None` | the GPUs axis 0 is split over, which every function taking the `Simulation` then runs on, see [decomposition](decomposition.md); `None` for the current device alone |
+| further gradients | `gradients=()` | the fields of `GRADIENTS` (`"damping"`, `"attenuation"`) the [sensitivity](sensitivity.md#further-fields) variants differentiate besides the material, each one a field the simulation sets, and `damping_gradient_args(grads)` the accumulator and scale a closure appends for the first |
 | strip radius | `reach` | nodes one step reads past a point, `space_order // 2` here; what sizes the [reconstruction](sensitivity.md) strip |
 | measured timestep | `stable_timestep(sim, indicator, iterations=60, safety=0.95)` | the largest stable step, power-iterated on the step kernel rather than estimated from the speed and the spacing as `stable_dt` is |
 
@@ -51,7 +52,7 @@ A specialization adds the physics: it turns one design field `indicator` $\gamma
 | source scaling     | `source_factor()`                          | the constant the excitation carries on top of $\Delta t^2/m$                                                                                                   |
 | kernel arguments   | `step_kernel_args(mat)`                    | packs the material fields into the argument tuple of the step kernel                                                                                           |
 | excitation weights | `excitation_weights(mat, lin_index)`       | evaluates $\Delta t^2/m$ at the source nodes only, so a derived inertia field is never formed over the whole grid, carrying the damped update's divisor $1/\left(1+\beta\right)$ with $\beta=d\,\Delta t/2m$ so the injected impulse does not depend on $d$                                              |
-| kernel options     | `compile_flags`                            | adds `-DUSE_DAMPING` once `damping` is set                                                                                          |
+| kernel options     | `compile_flags`                            | adds `-DUSE_DAMPING` once `damping` is set, and `-D<NAME>_GRADIENT` per name of `gradients`                                                                                          |
 ## wave equations
 Each equation family lives in its own module and fills the hooks above, so adding one means adding a subclass, not touching `simulate`
 

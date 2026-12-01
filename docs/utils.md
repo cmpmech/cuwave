@@ -19,7 +19,7 @@ Sources and receivers are placed by **coordinate**, not by node index, and multi
 | lifting | `Sensors.objective(objective)` | wraps a receiver-space objective into the node space [sensitivity](sensitivity.md) wants |
 | experiment | `measure(sim, sources, indicator, sensors, devices=None)` | the receiver traces per shot, i.e. the synthetic experiment an inversion is fitted to |
 | cost | `misfit(sim, sources, indicator, sensors, observed, objective=l2_misfit, devices=None)` | the summed cost alone, forward passes only |
-| cost and gradient | `misfit_gradient(sim, sources, indicator, sensors, observed, objective=l2_misfit, adjoint=sensitivity, devices=None)` | the same cost with its derivative, already reparametrized from $(m,k)$ onto the indicator |
+| cost and gradient | `misfit_gradient(sim, sources, indicator, sensors, observed, objective=l2_misfit, adjoint=sensitivity, devices=None)` | the same cost with its derivative, already reparametrized from $(m,k)$ onto the indicator, and where `sim.gradients` names fields a dict of it under `"indicator"` and of each of those |
 | objective | `energy(sim)` | factory for $J=\tfrac{1}{2}\Delta t\prod_d\Delta x_d\sum p^2$, the acoustic energy reaching the sensor nodes |
 | objective | `intensity(sim, frequencies, weights=None)` | factory for $J=\sum_{fc}w_{fc}\lvert\hat{u}_{fc}\rvert^2$, the spectral intensity at the sensor nodes, `weights` pairing each frequency with the port it is scored on |
 | time dispersion | `tdt(sim, signal, offset=0)` | the time-dispersion transform: the signal leapfrog must be fed, or a measured record must become, for the run to carry no time error |

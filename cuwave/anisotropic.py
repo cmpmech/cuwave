@@ -458,7 +458,7 @@ class AnisotropicElasticWave(Simulation):
         """Nodal accumulators plus the cell one the stiffness density lands in first."""
         grads = {
             name: cp.zeros(self.Nx_padded, dtype=self.dtype)
-            for name in self.gradient_names
+            for name in (*self.gradient_names, *self.gradients)
         }
         # the harmonic cell mean has a design dependent chain rule, so keep both fields
         grads["material"] = mat["cell"]
@@ -482,7 +482,10 @@ class AnisotropicElasticWave(Simulation):
                 *axis_geometry(self),
             ],
         )
-        return {"mass": grads["mass"], "stiff": grads["stiff"]}
+        out = {"mass": grads["mass"], "stiff": grads["stiff"]}
+        if "damping" in grads:
+            out["damping"] = grads["damping"]  # the lumped inertia carries W already
+        return out
 
     def define_gradient(
         self, kernels: cp.RawModule, mat: dict, grads: dict
@@ -495,6 +498,7 @@ class AnisotropicElasticWave(Simulation):
         args = [grads["mass"], grads["cell"], None, None, None, None] + [
             mat["stencil"],
             mass_factor,
+            *self.damping_gradient_args(grads),
             np.int32(self.comp_stride),
             *axis_geometry(self),
         ]

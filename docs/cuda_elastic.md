@@ -17,6 +17,9 @@ The forward kernels of the staggered [elastic](elastic.md) equation: one pass fo
 | `STEPS`, `TILE0`, `TILE1`, `ROWS` | `BLOCKED` or `LARGE_BLOCKED`, by `ElasticWave.define_blocked_step` in 2D without a pml, on a small grid or past L2 | compiles `blocked_kernel` instead of `fused_kernel`: the steps a launch advances, the tile and the thread rows sharing it |
 | `GRADIENT` | `ElasticWave.define_adjoint_gradient` | `stress_kernel`, `fd_kernel` and `fused_kernel` add the gradient densities of the adjoint `u1` against the forward `v1`, their accumulators appended to the arguments |
 | `RELAXATION` | `relaxation.mechanisms`, never with a pml, `TILE` or `STEPS` | `stress_kernel` relaxes through that many memory variables per stress, the stresses after the stiffness, under `GRADIENT` the strains before it; appends `memory` and `coef` |
+| `ATTENUATION` | `attenuation is not None`, with a relaxation | `relax` runs the memory at unit weights and takes the node's scale times the correction off the rows; appends `attenuation` |
+| `DAMPING_GRADIENT` | `"damping" in gradients` | under `GRADIENT`, `fd_kernel` and `fused_kernel` add the damping density per component point, appending `g_damp` and `md` to the inertia's arguments |
+| `ATTENUATION_GRADIENT` | `"attenuation" in gradients` | under `GRADIENT`, `stiffness_density` adds the attenuation densities of the correction, appending `a_normal` and, from 2D on, `a_shear` |
 
 `NPAIRS` is $\textrm{ndim}\left(\textrm{ndim}-1\right)/2$ and `NVOIGT` is `NDIM + NPAIRS`, the stress components held back to back in the `sigma` scratch. `SG_W(r, k)` reads coefficient $k$ of the radius-$r$ row from `__constant__` memory, collapsing to 1 at `STENCIL_RADIUS` 1. `PAIR_ROW(k, l)` maps an axis pair onto its Voigt row, `NDIM + 3 - k - l` in 3D and 2 in 2D
 
@@ -35,10 +38,10 @@ Under `USE_PML`, the per-axis arguments appended to `stress_kernel` and `fd_kern
 Declare the compile-time arrays the family loops index: `A` the per-axis grid index, `S` the per-axis stride (last is 1), `NN` the per-axis logical extent, `F` the per-axis factor `f0..f2`
 
 ### STIFFNESS_GRADIENT, MASS_GRADIENT, SHEAR_ROWS
-Under `GRADIENT`, the arguments appended to `stress_kernel` (`g_normal`, `g_shear` from 2D on, `v1`) and to `fd_kernel` (`g_mass`, `v1`, `mf`) ahead of the pml ones, and `SHEAR_ROWS` the shear accumulator a call passes on; empty otherwise
+Under `GRADIENT`, the arguments appended to `stress_kernel` (`g_normal`, `g_shear` from 2D on, `v1`) and to `fd_kernel` (`g_mass`, `v1`, `mf`, and under `DAMPING_GRADIENT` `g_damp`, `md`) ahead of the pml ones, and `SHEAR_ROWS` the shear accumulator a call passes on; empty otherwise
 
-### RELAXATION_ARGS
-Under `RELAXATION`, `memory` and `coef` appended to `stress_kernel` after the pml arguments, which a relaxation never comes with; empty otherwise
+### RELAXATION_ARGS, ATTENUATION_DENSITY, RELAX
+Under `RELAXATION`, `memory` and `coef` appended to `stress_kernel` after the pml arguments, which a relaxation never comes with, then under `ATTENUATION` `attenuation`, then under `ATTENUATION_GRADIENT` with `GRADIENT` the accumulators `a_normal` and `a_shear`; empty otherwise. `ATTENUATION_DENSITY` passes the correction and those accumulators on to `stiffness_density`, and `RELAX(s)` calls `relax` on the rows `s`, under `ATTENUATION` declaring the correction `corr` it fills
 
 ### STRESS_REGISTERS, UPDATE_REGISTERS
 `__maxnreg__` caps on `stress_kernel` and `fd_kernel`: 40 registers both in 2D, 64 on the 3D `stress_kernel` under `GRADIENT`, nothing else. The wall path needs more registers than the deep one, and uncapped it would cost every block of 512 threads its third (2D) or second (3D adjoint) slot on a multiprocessor, the deep warps included; capped, the wall path spills a few bytes instead. Empty before CUDA 12.4, whose NVRTC lacks the qualifier
@@ -161,6 +164,9 @@ relax the node's `NVOIGT` rows `s` through their memory variables, settling each
 $$s\leftarrow c_0\,s-\sum_lh_l\,\zeta_l,\qquad\zeta_l\leftarrow a_l\,\zeta_l+b_l\,s,\qquad c_0=1-\frac12\sum_lb_l,\quad h_l=\frac{1+a_l}{2}$$
 which is $\sigma_U-\tfrac12\sum_l\left(\zeta_l^{n+\frac12}+\zeta_l^{n-\frac12}\right)$ of [elastic](elastic.md)
 - forwards `s` are the stresses of `stress_point` and $\zeta$ stress memories; under `GRADIENT` `s` are the adjoint's strains of `strain_point` and $\zeta$ strain memories, equivalent since the stiffness is pointwise and constant in time
+- under `ATTENUATION` the overload takes the node's `scale` $a$ and returns the correction `r`, the memory driven at unit weights and `coef[0]` holding $1-c_0$
+$$r\leftarrow\left(1-c_0\right)s+\sum_lh_l\,\zeta_l,\qquad\zeta_l\leftarrow a_l\,\zeta_l+b_l\,s,\qquad s\leftarrow s-a\,r$$
+which at $a=1$ is the update above, rounded differently
 
 ### nodal_force
 **aim**
@@ -185,13 +191,14 @@ Under `GRADIENT` only. `normal_form` is the one of [cuda_elastic_sensitivity](cu
 **aim**
 subtract the stiffness densities of the adjoint against the forward field at the node and its shear points, as `gradient_kernel` does
 **input args**
-`eps`: the adjoint's `NVOIGT` strains, under `RELAXATION` already relaxed by `relax`; `v1`: the forward field they pair with; `idx`, `cs`, `A`, `S`, `NN`: geometry; `F`: $1/\Delta x_d$, the strain factors; `lam`, `mu`, `clamped`: as `stress_kernel`; `DEEP`: as `warp_deep`
+`eps`: the adjoint's `NVOIGT` strains, under `RELAXATION` already relaxed by `relax`; `v1`: the forward field they pair with; `idx`, `cs`, `A`, `S`, `NN`: geometry; `F`: $1/\Delta x_d$, the strain factors; `lam`, `mu`, `clamped`: as `stress_kernel`; under `ATTENUATION_GRADIENT`, `corr`: the correction `relax` took off `eps`; `DEEP`: as `warp_deep`
 **output args**
-`g_normal`, `g_shear`: the normal and shear accumulators, decremented
+`g_normal`, `g_shear`: the normal and shear accumulators, decremented; under `ATTENUATION_GRADIENT`, `a_normal`, `a_shear`: the attenuation densities, incremented
 **how?**
 - the strains of `v1` on the path `warp_deep` picks, which rounds as the general one, so the densities are bit for bit those of `gradient_kernel`
 $$g_n\mathrel{-}=2\mu\,\boldsymbol{\varepsilon}\left(\lambda\right):\boldsymbol{\varepsilon}\left(u\right)+\lambda_\textrm{eff}\,\textrm{tr}\,\boldsymbol{\varepsilon}\left(\lambda\right)\textrm{tr}\,\boldsymbol{\varepsilon}\left(u\right)\qquad g_{kl}\mathrel{-}=\mu\,2\varepsilon_{kl}\left(\lambda\right)\,2\varepsilon_{kl}\left(u\right)$$
 - under a relaxation the density of the relaxed recursion, whose stiffness acts on the relaxed strain
+- under `ATTENUATION_GRADIENT` the same forms on the correction, added since the scale takes it off the stresses; they reuse the forward strains, so the strains of `v1` are formed once for both, and the host multiplies in the design averaged onto each point and its norm
 
 ## pml helpers
 The pml terms are folded into `stress_kernel` and `fd_kernel`: a thread whose node lies on the slab of a lined axis `e` adds that axis' memory terms in registers, so a lined step costs no launch beyond the unlined one. The memory `aux` of axis `e` holds `2 * NDIM` rows: the strain memories $\psi_k$ of $\partial_eu_k$ at the strain point $\left(k,e\right)$, then the divergence memories $\zeta_c$ of the axis-$e$ part of $\nabla\cdot\sigma_c$. The adjoint adds a second block of `NDIM` strain rows at `2 * NDIM`: `fd_kernel` reads one block at the neighbours while settling the other at its own node, and the two swap every step. Its slab row `t` is `slab_index` of the node ([cuda_scalar](cuda_scalar.md)). The `profile` rows are read at the node or at the half point $a+\tfrac12$, whichever the quantity sits on along `e`
@@ -264,9 +271,9 @@ $$\sigma_{kl}=\gamma_s\,\mu\left(2\,\varepsilon_{kl}\right)$$
 **parallelization**
 one thread per grid point, updating every component whose unknown it carries, under `UPDATE_REGISTERS`
 **input args**
-`u0`, `u1`: the fields at $t-2$ and $t-1$; `sigma`: the stresses `stress_kernel` just wrote; `gamma`, `rho`: the nodal design and $\rho_0$, from which `point_minv` forms the inverse inertia per component; `damping`: nodal $d$, with `USE_DAMPING` only; `dt`: $\Delta t$, with `USE_DAMPING` only; `clamped`, `cs`: as above; `f0..f2`: $\Delta t^2/\Delta x_d$; under `GRADIENT`, `v1`: the forward field `u1` pairs with, and `mf`: $1/\Delta t^2$; the pml arguments of `stress_kernel`, under `USE_PML`
+`u0`, `u1`: the fields at $t-2$ and $t-1$; `sigma`: the stresses `stress_kernel` just wrote; `gamma`, `rho`: the nodal design and $\rho_0$, from which `point_minv` forms the inverse inertia per component; `damping`: nodal $d$, with `USE_DAMPING` only; `dt`: $\Delta t$, with `USE_DAMPING` only; `clamped`, `cs`: as above; `f0..f2`: $\Delta t^2/\Delta x_d$; under `GRADIENT`, `v1`: the forward field `u1` pairs with, and `mf`: $1/\Delta t^2$, then under `DAMPING_GRADIENT` `md`: $1/(2\Delta t)$; the pml arguments of `stress_kernel`, under `USE_PML`
 **output args**
-`u2`: the field at $t$, same layout as `u1`, which the adjoint passes as `u0` again; under `GRADIENT`, `g_mass`: the inertia density, accumulated with `-=`
+`u2`: the field at $t$, same layout as `u1`, which the adjoint passes as `u0` again; under `GRADIENT`, `g_mass`: the inertia density, accumulated with `-=`; under `DAMPING_GRADIENT`, `g_damp`: the damping density per component point, accumulated with `-=`
 **internal args**
 `force`: the divergence per component, from `nodal_force`
 **how?**
@@ -275,14 +282,15 @@ $$f_c=\frac{1}{\Delta x_c}\left(D_-\sigma_{cc}\right)_{a_c}+\sum_{l\ne c}\frac{1
 - the march is the three-term recursion of [cuda_scalar](cuda_scalar.md), component by component, `USE_DAMPING` dividing by $1+\beta$ with one damping field serving every component
 - under `USE_PML`, `force_memory` of every lined axis adds onto the update, $u_c^t\mathrel{+}=m_c^{-1}\zeta_c$, and the adjoint then settles its strain memories with `settle_memory`
 - under `GRADIENT`, the inertia density summed by parts in time, the forward field against the second difference of the adjoint, formed before the store so the `u0` it reads is not yet overwritten
-$$g_{m,c}\mathrel{-}=\frac{1}{\Delta t^2}v_c\left(u_c^t-2u_c^{t-1}+u_c^{t-2}\right)$$
+$$g_{m,c}\mathrel{-}=\frac{1}{\Delta t^2}v_c\left(u_c^t-2u_c^{t-1}+u_c^{t-2}\right)\qquad g_{d,c}\mathrel{-}=\frac{1}{2\Delta t}v_c\left(u_c^t-u_c^{t-2}\right)$$
+the second under `DAMPING_GRADIENT`, per component point since the host weighs each by its own norm before summing them onto the node
 
 ### fused_kernel
 `stress_kernel` and `fd_kernel` in one launch, bitwise the pair; without a pml
 **parallelization**
 one block per tile of `TILE0` $\times$ `TILE1` ($\times$ `TILE2`) nodes, a thread each; the block first forms the stresses of the tile and of a ring `STENCIL_RADIUS` wide around it, then updates its own nodes. `tile_origin` puts each axis' last tile flush with its end and returns -1 past it, and `tile_end` stops a tile where the next begins, so the last tiles overlap their neighbour and a node is stepped once
 **input args**
-`u0`, `u1`, `u2`, `gamma`, `rho`, `damping`, `dt`, `clamped`, `cs`, `f0..f2`: as `fd_kernel`; `lam`, `mu`: as `stress_kernel`; `e0..e2`: $1/\Delta x_d$, the factors `stress_kernel` takes; under `GRADIENT`, after the geometry, `g_mass`, `g_normal`, `g_shear`, `v1`, `mf`: as the pair, both densities formed at the block's own nodes, the adjoint's strains read off global memory with `e0..e2`
+`u0`, `u1`, `u2`, `gamma`, `rho`, `damping`, `dt`, `clamped`, `cs`, `f0..f2`: as `fd_kernel`; `lam`, `mu`: as `stress_kernel`; `e0..e2`: $1/\Delta x_d$, the factors `stress_kernel` takes; under `GRADIENT`, after the geometry, `g_mass`, `g_normal`, `g_shear`, `v1`, `mf`, and under `DAMPING_GRADIENT` `g_damp`, `md`: as the pair, both densities formed at the block's own nodes, the adjoint's strains read off global memory with `e0..e2`
 **internal args**
 `ss`: the `NVOIGT` stresses of the tile and its ring in shared memory, zero where `stress_kernel` writes nothing (off the interior); `local`, `T`: the node's place and strides in it, which `nodal_force` reads through as it would the `sigma` scratch
 **how?**

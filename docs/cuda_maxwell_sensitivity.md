@@ -15,9 +15,9 @@ Byte-identical to [cuda_maxwell](cuda_maxwell.md), and present only under `USE_M
 **parallelization**
 one thread per grid point, writing every component point it carries and, under `USE_MAGNETIC`, every pair point too
 **input args**
-`u0`, `u1`, `u2`: the forward triplet at $t-1$, $t$, $t+1$; `l1`: the adjoint field $\lambda^n$; `mf`: $1/\Delta t^2$; `cs`: component stride; `f0..f2`: $1/\Delta x_d$, read only under `USE_MAGNETIC`; `N0..N2`, `s0, s1`: geometry
+`u0`, `u1`, `u2`: the forward triplet at $t-1$, $t$, $t+1$; `l1`: the adjoint field $\lambda^n$; `mf`: $1/\Delta t^2$; under `DAMPING_GRADIENT` `md`: $1/(2\Delta t)$; `cs`: component stride; `f0..f2`: $1/\Delta x_d$, read only under `USE_MAGNETIC`; `N0..N2`, `s0, s1`: geometry
 **output args**
-`g_mass`: `NDIM` fields accumulated into, $\textrm{d}J/\textrm{d}\varepsilon$ on the component points; `g_nu`: `NPAIRS` fields of $\textrm{d}J/\textrm{d}\nu$ on the pair points, with `USE_MAGNETIC` only
+`g_mass`: `NDIM` fields accumulated into, $\textrm{d}J/\textrm{d}\varepsilon$ on the component points; `g_nu`: `NPAIRS` fields of $\textrm{d}J/\textrm{d}\nu$ on the pair points, with `USE_MAGNETIC` only; under `DAMPING_GRADIENT`, `g_damp`: $\textrm{d}J/\textrm{d}\sigma$ of the conductivity on the node, the adjoint against the first difference $u^{t+1}-u^{t-1}$ summed over the components, one write a node
 **how?**
 - the inertia enters the residual as $\varepsilon\ddot{\mathbf{E}}$ and nothing else, so its density is the adjoint field against the discrete second difference, with no neighbour and no material load
 $$\frac{\textrm{d}J}{\textrm{d}\varepsilon_c}\mathrel{-}=\frac{1}{\Delta t^2}\lambda_c\left(u_c^{t+1}-2u_c^t+u_c^{t-1}\right)$$

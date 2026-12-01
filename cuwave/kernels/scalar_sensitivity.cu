@@ -2,6 +2,7 @@
 // Compile-time configuration this file responds to:
 //   NDIM = 1 | 2 | 3
 //   USE_DAMPING
+//   DAMPING_GRADIENT
 
 // ------------------------------- interior guard macros
 #if NDIM == 1
@@ -305,6 +306,9 @@ gradient_kernel(real_t *__restrict__ g_mass, real_t *__restrict__ g_stiff,
                 const real_t *__restrict__ u0, const real_t *__restrict__ u1,
                 const real_t *__restrict__ u2, const real_t *__restrict__ l1,
                 const real_t *__restrict__ stiff, const real_t inv_dt2,
+#ifdef DAMPING_GRADIENT
+                real_t *__restrict__ g_damp, const real_t md,
+#endif
                 const real_t F0, const int N0
 #if NDIM >= 2
                 ,
@@ -323,6 +327,9 @@ gradient_kernel(real_t *__restrict__ g_mass, real_t *__restrict__ g_stiff,
 
   // dJ/dmass: no neighbour and no material load
   g_mass[idx] -= inv_dt2 * lc * (u2[idx] - 2.f * uc + u0[idx]);
+#ifdef DAMPING_GRADIENT
+  g_damp[idx] -= md * lc * (u2[idx] - u0[idx]); // dJ/ddamping: the first one
+#endif
 
   // dJ/dstiff: scalar.cu's harmonic cell mean differentiated in place
   const real_t sc = stiff[idx];
@@ -449,7 +456,11 @@ __global__ void adjoint_gradient_kernel(
 #ifdef USE_DAMPING
     const real_t *__restrict__ damping, const real_t dt,
 #endif
-    const int dirichlet, const real_t mf, const real_t f0, const int N0
+    const int dirichlet, const real_t mf,
+#ifdef DAMPING_GRADIENT
+    real_t *__restrict__ g_damp, const real_t md,
+#endif
+    const real_t f0, const int N0
 #if NDIM >= 2
     ,
     const real_t f1, const int N1, const int s0
@@ -512,6 +523,9 @@ __global__ void adjoint_gradient_kernel(
   // dJ/dmass by parts in time: u against the second difference of lambda
   g_mass[idx] = gm - mf * uc * (ln - 2.f * lc + lo);
   g_stiff[idx] = gs - mf * g;
+#ifdef DAMPING_GRADIENT
+  g_damp[idx] -= md * uc * (ln - lo); // dJ/ddamping: u against the first one
+#endif
 }
 
 // ------------------------------------------------------------------------------------

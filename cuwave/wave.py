@@ -31,6 +31,7 @@ from .decomposition import EVERY, active, decomposable, exchange
 from .stencils import STENCILS, cell_coefficients, preamble
 
 PML_THREADS = 256  # threads per block of a pml slab launch
+GRADIENTS = ("damping", "attenuation")  # the fields `Simulation.gradients` may name
 
 # Voigt row order per dimension as (k, l) strain pairs; the shear rows are PAIRS[d][d:]
 PAIRS = {
@@ -494,6 +495,7 @@ class Simulation:
     dirichlet: cpt.NDArray | None = None  # nodal mask held at zero, its cells left open
     pml: Pml | None = None  # perfectly matched layer behind the faces, None for none
     devices: tuple[int, ...] | None = None  # GPUs axis 0 is split over, None for one
+    gradients: tuple[str, ...] = ()  # fields differentiated besides the material
 
     accepts_domain = False  # whether the step kernel honours -DUSE_DOMAIN
     accepts_pml = False  # whether the step and its adjoint carry the pml memory terms
@@ -504,11 +506,12 @@ class Simulation:
 
     @property
     def compile_flags(self) -> tuple[str, ...]:
-        """`-DUSE_DAMPING` and `-DUSE_DOMAIN` for the fields that are set."""
+        """`-DUSE_DAMPING` and `-DUSE_DOMAIN` for the fields that are set, `-D<NAME>_GRADIENT` per name of `gradients`."""
         if self.masked and not self.accepts_domain:
             raise ValueError(f"{type(self).__name__} steps every node: unset domain")
         flags = ("-DUSE_DAMPING",) if self.damping is not None else ()
-        return flags + (("-DUSE_DOMAIN",) if self.masked else ())
+        flags += ("-DUSE_DOMAIN",) if self.masked else ()
+        return flags + tuple(f"-D{name.upper()}_GRADIENT" for name in self.gradients)
 
     @property
     def masked(self) -> bool:
@@ -583,6 +586,12 @@ class Simulation:
             )
         if self.pml is not None:
             validate_pml(self)
+        for name in self.gradients:
+            if name not in GRADIENTS or getattr(self, name, None) is None:
+                raise ValueError(
+                    f"gradients names {name!r}: differentiable are the fields of "
+                    f"{GRADIENTS} this {type(self).__name__} sets"
+                )
 
     def pml_slabs(self) -> list[tuple]:
         """(d, lo, hi, profile, plane) per lined axis, `plane` the nodes of one slab row."""
@@ -597,6 +606,13 @@ class Simulation:
     def adjoint_mass_factor(self) -> float:
         """Scale of the inertia gradient density: `1 / dt**2`, the residual's own."""
         return 1.0 / self.dt**2
+
+    def damping_gradient_args(self, grads: dict) -> list:
+        """The damping accumulator and its density's scale, `dt / 2` the inertia's, if `gradients` names it."""
+        if "damping" not in self.gradients:
+            return []
+        scale = 0.5 * self.dt * self.adjoint_mass_factor()
+        return [grads["damping"], self.dtype(scale)]
 
     def define_step(self, kernels: cp.RawModule, mat: dict) -> Callable:
         """Closure launching the finite-difference step kernel over (u0, u1, u2)."""
@@ -1009,6 +1025,9 @@ def define_adjoint_excitation(
     args = [None, None, np.int32(0), lin_index, np.int32(num)]
     args += [sim.excitation_weights(mat, lin_index), grads["mass"], None]
     args.append(sim.dtype(sim.adjoint_mass_factor()))
+    if "damping" in sim.gradients:
+        # the accumulator's length folds the components onto the node, or keeps them
+        args += [*sim.damping_gradient_args(grads), np.int32(grads["damping"].size)]
 
     def adjoint_excitation_step(l2, signal, u1, t_index):
         args[0], args[1], args[7] = l2, signal, u1

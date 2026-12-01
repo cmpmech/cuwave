@@ -749,10 +749,10 @@ class PressureWave(Simulation):
     fuses_superposition = True  # one kernel steps the field and adds both integrands
 
     def gradient_fields(self, mat: dict) -> dict[str, cpt.NDArray]:
-        """Zeroed accumulators the adjoint kernels add into, one per material field."""
+        """Zeroed accumulators the adjoint kernels add into, one per material field and per name of `gradients`."""
         return {
             name: cp.zeros(self.Nx_padded, dtype=self.dtype)
-            for name in self.gradient_names
+            for name in (*self.gradient_names, *self.gradients)
         }
 
     def adjoint_weights(self, sensors: cpt.NDArray[cp.int32]) -> cpt.NDArray:
@@ -775,7 +775,8 @@ class PressureWave(Simulation):
         # the operator without the dt^2 the step folds into it: L, not dt^2 L
         factors = [self.dtype(float(f) / self.dt**2) for f in self.step_factors()]
         args = [grads["mass"], grads["stiff"], None, None, None, None, mat["stiff"]]
-        args += [self.dtype(1.0 / self.dt**2), *axis_geometry(self, factors)]
+        args += [self.dtype(1.0 / self.dt**2), *self.damping_gradient_args(grads)]
+        args += axis_geometry(self, factors)
 
         def gradient_step(u0, u1, u2, l1):
             args[2], args[3], args[4], args[5] = u0, u1, u2, l1
@@ -792,6 +793,7 @@ class PressureWave(Simulation):
         args = [None, None, grads["mass"], grads["stiff"], None]
         args += [*self.step_kernel_args(mat), face_mask(self, Dirichlet)]
         args += [self.dtype(self.adjoint_mass_factor())]
+        args += self.damping_gradient_args(grads)
         args += axis_geometry(self, self.step_factors())
 
         def adjoint_gradient_step(l0, l1, u1):

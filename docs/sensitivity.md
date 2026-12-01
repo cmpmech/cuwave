@@ -12,6 +12,7 @@ Four variants compute it, with the same arguments (the spectral one adds its fre
 | `sim.damping` | supported | supported: a weak one is run backwards, a strong one is what the strip pays for | rejected | supported |
 | `sim.pml` | supported, the layer frozen | supported, the layer behind the strip | rejected | supported, the layer frozen |
 | `ElasticWave.relaxation` | supported, the step its own transpose | rejected: the memory cannot be reversed | rejected | rejected |
+| `sim.gradients` | `"damping"`, `"attenuation"` | `"damping"` | none: both fields are refused | `"damping"` |
 | cost | any | any | any | read through the DFT at `frequencies` only |
 | knobs | none | `strip_dtype`, `checkpoints` | `scale`, the superposition $k$ | `frequencies`, `region` |
 | reports | none | `info["strip"]`, `info["drift"]`, `info["segment"]`, `info["sweeps"]` | `info["cancellation"]` | `info["decay"]`, `info["fit"]` |
@@ -34,7 +35,7 @@ Four variants compute it, with the same arguments (the spectral one adds its fre
 | cell weights | `sensor_cell_weights(sim, sensors)` | the same $W$ at the sensor nodes only, as a `(num_sensors,)` vector |
 | adjoint source | `adjoint_signal(sim, dphi, sensors, scale=1.0, delay=0)` | the objective derivative reversed in time and scaled into the excitation the backward pass injects |
 
-All four material variants return `(cost, {"mass": ..., "stiff": ...}, traces, info)`, the gradients as fields over the padded grid. `objective` takes the `(N, num_sensors)` record and returns the cost with its derivative, so **any** differentiable cost works: only the derivative reaches the adjoint
+All four material variants return `(cost, {"mass": ..., "stiff": ...}, traces, info)`, the gradients as fields over the padded grid, plus one field per name of `sim.gradients` ([further fields](#further-fields)). `objective` takes the `(N, num_sensors)` record and returns the cost with its derivative, so **any** differentiable cost works: only the derivative reaches the adjoint
 
 `source_sensitivity` differentiates the same cost with respect to the **emission** rather than the material, so it returns one $(N,\,\textrm{num sources})$ array in place of the pair and is the exact inverse of `adjoint_signal`: that helper divides the objective derivative by `sim.adjoint_weights` on the way into the sensors ($W\sigma$ for the pressure classes, with the source scaling `source_factor` $\sigma$), and the source gradient multiplies the adjoint field by the same weights on the way out of the source. Being linear in the signal, the cost pairs no forward field against the adjoint one there, which is what removes the history entirely; see [source inversion](source_inversion.md)
 
@@ -43,6 +44,14 @@ The gradients come back with respect to the two material fields, never the desig
 $$\frac{\textrm{d}C}{\textrm{d}\gamma}=\frac{\partial m}{\partial\gamma}\frac{\textrm{d}C}{\textrm{d}m}+\frac{\partial k}{\partial\gamma}\frac{\textrm{d}C}{\textrm{d}k}$$
 
 with the inertia $m$, the stiffness $k$ and the design field $\gamma$. `misfit_gradient` in [utils](utils.md) does exactly this, summed over a shot list
+
+## further fields
+
+`Simulation.gradients` names fields besides the material to differentiate: `"damping"` on every equation and `"attenuation"` on an `ElasticWave` with a [relaxation](elastic.md#relaxation). Each name adds the flag `-D<NAME>_GRADIENT` and one accumulator, and the variants return the field under the same name; a name the simulation sets no field for raises. Unnamed, every kernel compiles exactly as before, so a run that does not ask for a field neither slows down nor holds more memory. The damping term of the residual below gives its density at once, the first time difference where the inertia takes the second
+$$rac{\textrm{d}C}{\textrm{d}d}=-\frac{1}{2\Delta t}\sum_n\lambda^n\left(u^{n+1}-u^{n-1}\right)=-\frac{1}{2\Delta t}\sum_nu^n\left(\lambda^{n-1}-\lambda^{n+1}\right)$$
+with the damping `damping` $d$, weighted by $W$ like the inertia. The fused adjoint takes the right-hand form, summed by parts in time as the inertia is, and the adjoint load adds its share apart. On the staggered equations $d$ is read at each component point's storage node, so the density lands there: per component point and weighted by its norm for [elastic](elastic.md), summed onto the node in the kernel for [Maxwell](maxwell.md) and [anisotropic](anisotropic.md), whose inertia carries the weights already
+
+What a named field costs is one more read-modify-write of a grid per adjoint step, and it holds one more grid (one per component for `ElasticWave`'s damping, one plus one per shear row for its attenuation). The sponge is part of the damping field, so the gradient comes back over the layer too and freezing it out is left to the driver, as for the material
 
 ## the adjoint field
 
@@ -144,7 +153,7 @@ The trick needs $B$ **symmetric**, which the exact discrete transpose is not: th
 
 `sensitivity` and `reconstruction_sensitivity` are the exact gradient of the discrete cost at every `space_order`, for every equation, on an unmasked grid. A `domain` or `dirichlet` mask grades each cell per node, which the transposed pressure kernels do not read: the material gradients refuse a mask, and `source_sensitivity` on one steps $\lambda$ with the forward kernel, which is the transpose at order 2 only. The price of the transpose is its wide divergence, which reads the stiffness at all $2R+1$ taps per axis where the forward step reads three, so a pressure backward step costs somewhat more than a forward one
 
-`sensitivity` and `reconstruction_sensitivity` take a damped simulation; `superposition_sensitivity` refuses one. The field rides on `Simulation` rather than on either signature, so a driver states it once and `measure`, `misfit` and `misfit_gradient` in [utils](utils.md) need no argument for it. Transposing the damped recursion in time swaps its two neighbour coefficients, which is exactly what marching the adjoint backwards already does, so the transposed step keeps the forward step's $1/(1+\beta)$ update unchanged. Written as a residual, $d$ stands alone, so neither gradient density sees it
+`sensitivity` and `reconstruction_sensitivity` take a damped simulation; `superposition_sensitivity` refuses one. The field rides on `Simulation` rather than on either signature, so a driver states it once and `measure`, `misfit` and `misfit_gradient` in [utils](utils.md) need no argument for it. Transposing the damped recursion in time swaps its two neighbour coefficients, which is exactly what marching the adjoint backwards already does, so the transposed step keeps the forward step's $1/(1+\beta)$ update unchanged. Written as a residual, $d$ stands alone, so neither material density sees it, and its own density is the [further field](#further-fields) `gradients` asks for
 
 $$R^n=m\left(u^{n+1}-2u^n+u^{n-1}\right)+\tfrac{1}{2}d\,\Delta t\left(u^{n+1}-u^{n-1}\right)-\Delta t^2\nabla\cdot\left(k\nabla u^n\right)$$
 

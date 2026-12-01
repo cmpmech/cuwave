@@ -52,6 +52,14 @@ to `sensitivity` on a uniformly damped domain, at a tolerance its own `decay` di
 sets, and has to warn when the run stops short of that and raise when the cost does not
 read the record through its spectrum.
 
+`DampingGradientTest` pins the gradient with respect to the damping field that
+`Simulation.gradients` asks for. It is checked against finite differences of the field
+through both the fused adjoint, which sums it by parts in time and adds the adjoint
+load's share apart (hence a sensor on the source), and the separate gradient kernel; the
+spectral variant against `sensitivity`; and the material gradients are pinned bit for
+bit to those of a run that does not ask for it, since the request must change nothing
+else.
+
 `PmlTest` pins the perfectly matched layer's transpose, which the adjoint steps by hand
 next to the interior one: the ghost read folded onto its mirror (odd on a Dirichlet
 face), the cell weight and inertia the stepped field carries, and the fused step's
@@ -1141,6 +1149,68 @@ class CheckpointScheduleTest(unittest.TestCase):
                             leaves.append(k[0])
                             at = None
                     self.assertEqual(leaves, list(range(segments))[::-1])
+
+
+class DampingGradientTest(unittest.TestCase):
+    def _problem(self, order):
+        sim = _scalar(order=order)
+        rng = np.random.RandomState(0)
+        indicator = cp.asarray(1.0 + 0.3 * rng.rand(*sim.Nx_padded)).astype(sim.dtype)
+        damping = cp.asarray(2.0 + rng.rand(*sim.Nx_padded)).astype(sim.dtype)
+        sim = replace(sim, damping=damping, gradients=("damping",))
+        source = _source(sim, 4.0, (5, 14))
+        hi0, hi1 = sim.Nx[0] - 2, sim.Nx[1] - 2
+        # one sensor on the source, where the adjoint load adds its share apart
+        sensors = cp.array([[1, hi0, 5, 11], [5, hi1, 14, hi1]], dtype=cp.int32)
+        observed = simulate(sim, source, indicator, sensors=sensors)[1] * 0.7
+        return sim, source, indicator, sensors, l2_misfit(observed)
+
+    def test_it_matches_finite_differences(self):
+        for order in (2, 4):
+            sim, source, indicator, sensors, objective = self._problem(order)
+            hi0, hi1 = sim.Nx[0] - 2, sim.Nx[1] - 2
+            nodes = [(1, 12), (hi0, 12), (1, 1), (11, 9), (5, 14), (2, 7), (8, hi1)]
+
+            def cost_of():
+                traces = simulate(sim, source, indicator, sensors=sensors)[1]
+                return objective(traces)[0]
+
+            reference = _finite_difference(cost_of, sim.damping, nodes, h=1e-6)
+            for variant in (sensitivity, reconstruction_sensitivity):
+                with self.subTest(order=order, variant=variant.__name__):
+                    grads = variant(sim, source, indicator, sensors, objective)[1]
+                    got = np.array([float(grads["damping"][n]) for n in nodes])
+                    error = np.abs(got - reference).max() / np.abs(reference).max()
+                    self.assertLess(error, 1e-6)
+
+    def test_the_material_gradients_are_those_of_a_run_without_it(self):
+        sim, source, indicator, sensors, objective = self._problem(4)
+        plain = replace(sim, gradients=())
+        for variant in (sensitivity, reconstruction_sensitivity):
+            with self.subTest(variant=variant.__name__):
+                a = variant(sim, source, indicator, sensors, objective)[1]
+                b = variant(plain, source, indicator, sensors, objective)[1]
+                self.assertEqual(set(a) - set(b), {"damping"})
+                for name in b:
+                    self.assertTrue(bool(cp.array_equal(a[name], b[name])), name)
+
+    def test_the_spectral_variant_matches_sensitivity_once_the_fields_decay(self):
+        sim = replace(_scalar(), N=900)
+        source, sensors, indicator, _ = _problem(sim, 5.0, 1.0)
+        sim = replace(_damp(sim, indicator, 0.02), gradients=("damping",))
+        frequencies = (5.0, 7.0)
+        objective = intensity(sim, frequencies)
+        args = (sim, source, indicator, sensors, objective)
+        a = spectral_sensitivity(*args, frequencies)[1]["damping"]
+        b = sensitivity(*args)[1]["damping"]
+        rel = float(cp.linalg.norm(a - b) / cp.linalg.norm(b))
+        self.assertLess(rel, 1e-5)
+
+    def test_only_a_field_the_sim_sets_can_be_named(self):
+        sim = _scalar(N=1)
+        for names in (("damping",), ("attenuation",), ("stiff",)):
+            with self.subTest(names=names), self.assertRaises(ValueError):
+                replace(sim, gradients=names)
 
 
 class SpectralTest(unittest.TestCase):

@@ -28,6 +28,7 @@ with the simulated traces $u_r^t$ and the measured `observed` $u_{r,\textrm{obs}
 | `examples/fwi/regularization/scalar2D_fwi_adam_sponge_projection.py` | the projection on the sponged domain, the layer frozen out of the design |
 | `examples/fwi/regularization/scalar2D_fwi_adam_sponge_nn.py` | the generator on the sponged domain, the same freeze |
 | `examples/fwi/elastic2D_fwi_adam.py` | the vector unknown: [elastic](elastic.md) in place of the pressure wave, with `direction` on every source and receiver |
+| `examples/fwi/elastic2D_attenuation_fwi_adam.py` | the attenuation instead of the density: a constant-$Q$ [relaxation](elastic.md#relaxation) scaled per node by `attenuation`, recovered from transmitted waves through `gradients=("attenuation",)` |
 | `examples/fwi/elastic2D_fwi_adam_sponge.py` | the elastic inversion with the sponge, the two extensions combined |
 
 An inversion is scored twice, on the recovered field and on the same field thresholded, because the two answer different questions: the raw field carries how confident the reconstruction is and the thresholded one is the defect map a caller would act on. `pr_auc` normally drops on thresholding (the ranking it integrates over is exactly what the cut throws away), while `l2_error` improves, since the grey halo around a recovered void costs more in norm than the boundary the cut misplaces

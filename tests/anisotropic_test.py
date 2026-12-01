@@ -16,6 +16,9 @@ A 2D float32 run on a small grid or past twice L2 advances several steps a launc
 (`define_blocked_step`), the cell gather, the update, the excitation and the record
 inside the tile; it claims the plain step bit for bit, so it is compared with
 `array_equal` over faces, damping, an anisotropic `C`, tiles and step counts.
+
+The damping gradient `Simulation.gradients` asks for is pinned against finite
+differences in 2D and 3D, stored and reversed, its components summed onto the node.
 """
 
 import unittest
@@ -361,6 +364,31 @@ class GradientTest(unittest.TestCase):
     def test_it_matches_finite_differences_in_3D(self):
         sim = _sim((14, 13, 15), N=50)
         self._check(sim, [(6, 6, 7), (1, 6, 7), (12, 5, 8)])
+
+    def test_the_damping_gradient_matches_finite_differences(self):
+        for Nx, nodes in (
+            ((24, 26), [(6, 9), (12, 12), (1, 10), (22, 11), (1, 1)]),
+            ((14, 13, 15), [(6, 6, 7), (1, 6, 7), (12, 5, 8)]),
+        ):
+            for adjoint in (sensitivity, reconstruction_sensitivity):
+                with self.subTest(grid=Nx, adjoint=adjoint.__name__):
+                    sim = _sim(Nx, N=50)
+                    source, sensors, indicator, objective = _problem(sim)
+                    scale = np.random.default_rng(3).random(sim.Nx_padded) + 0.5
+                    field = 0.06 / sim.dt / sim.inverse_inertia(indicator)
+                    field = (field * cp.asarray(scale)).astype(sim.dtype)
+                    sim = replace(sim, damping=field, gradients=("damping",))
+
+                    def cost_of(field):
+                        moved = replace(sim, damping=field)
+                        traces = simulate(moved, source, indicator, sensors=sensors)[1]
+                        return objective(traces)[0]
+
+                    grads = adjoint(sim, source, indicator, sensors, objective)[1]
+                    reference = _finite_difference(cost_of, sim.damping, nodes)
+                    got = np.array([float(grads["damping"][n]) for n in nodes])
+                    error = np.abs(got - reference).max() / np.abs(reference).max()
+                    self.assertLess(error, 1e-6)
 
     def test_a_ghost_node_carries_no_gradient(self):
         sim = _sim((24, 26))

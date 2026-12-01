@@ -13,6 +13,7 @@ The forward kernels of the vector curl-curl [maxwell](maxwell.md) equation: one 
 | `TILE0`, `TILE1`, `TILE2` | `FUSED_TILE`, by `MaxwellWave._define_pair` past L2 without a pml, where the ring at most doubles the tile | compiles `fused_kernel`: the tile a block updates |
 | `STEPS`, `TILE0`, `TILE1`, `ROWS` | `BLOCKED` or `LARGE_BLOCKED`, by `MaxwellWave.define_blocked_step` in 2D without a pml or `magnetic`, on a small grid or past it (order 4 only past `LARGE_L2` times L2, on a GPU of `PAST_SMS` multiprocessors) | compiles `blocked_kernel`: the steps a launch advances, the tile and the thread rows sharing it |
 | `GRADIENT` | `MaxwellWave.define_adjoint_gradient`, without a pml | `fd_kernel` and `fused_kernel` add the inertia density of the adjoint `u1` against the forward `v1`, and with `USE_MAGNETIC` `curl_kernel` and `fused_kernel` the permeability density, their accumulators appended to the arguments (`MASS_GRADIENT`, `CURL_GRADIENT`) |
+| `DAMPING_GRADIENT` | `"damping" in gradients` | under `GRADIENT`, `fd_kernel` and `fused_kernel` add the conductivity density too, `g_damp` and `md` appended to `MASS_GRADIENT` |
 
 `real_t`, `STENCIL_RADIUS`, `SG_W`, `NPAIRS`, `PAIR_ROW`, `rad_half` and the transfer kernels all come from the prelude; see [cuda_elastic](cuda_elastic.md), which documents them. So do the images `node_imaged` and `half_imaged`: a field read past a wall off its reflection about the wall node (a node-centred field) or about the wall itself (a half-point one), with the sign of its parity across the face, so every difference takes the full radius up to the wall. `staged_taps` gathers a difference's $2R$ taps into registers first, read in place where they all lie on stored points and through the images otherwise, so the arithmetic after it is one expression and a warp holding no wall node runs no image code
 
@@ -81,9 +82,9 @@ $$g_{\nu,p}\mathrel{-}=b_p\left(\lambda\right)b_p\left(u\right)$$
 **parallelization**
 one thread per grid point, updating every component whose unknown it carries
 **input args**
-`u0`, `u1`: the fields at $t-2$ and $t-1$; `h`: the weighted curl `curl_kernel` just wrote; `minv`: `NDIM` fields of $1/\left(W_c\bar{\varepsilon}_c\right)$, one per component at its own points, the volume deliberately left out since the force below leaves it out too; `damping`: nodal $\sigma$, with `USE_DAMPING` only; `dt`: $\Delta t$, with `USE_DAMPING` only; `cs`: as above; `f0..f2`: $\Delta t^2/\Delta x_d$; under `GRADIENT`, `v1`: the forward field `u1` pairs with, and `mf`: $1/\Delta t^2$
+`u0`, `u1`: the fields at $t-2$ and $t-1$; `h`: the weighted curl `curl_kernel` just wrote; `minv`: `NDIM` fields of $1/\left(W_c\bar{\varepsilon}_c\right)$, one per component at its own points, the volume deliberately left out since the force below leaves it out too; `damping`: nodal $\sigma$, with `USE_DAMPING` only; `dt`: $\Delta t$, with `USE_DAMPING` only; `cs`: as above; `f0..f2`: $\Delta t^2/\Delta x_d$; under `GRADIENT`, `v1`: the forward field `u1` pairs with, and `mf`: $1/\Delta t^2$, then under `DAMPING_GRADIENT` `md`: $1/(2\Delta t)$
 **output args**
-`u2`: the field at $t$, same layout as `u1`, which the adjoint passes as `u0` again; under `GRADIENT`, `g_mass`: the inertia density, accumulated with `-=`
+`u2`: the field at $t$, same layout as `u1`, which the adjoint passes as `u0` again; under `GRADIENT`, `g_mass`: the inertia density, accumulated with `-=`; under `DAMPING_GRADIENT`, `g_damp`: the conductivity density on the node, `v1` against the first difference of the adjoint summed over the components in a register (`first`) and written once
 **internal args**
 `sgn`: $+1$ where the partner axis is below `c` and $-1$ above it; `odd`: the faces of the partner axis across which the curl is odd, the `Magnetic` ones
 **how?**

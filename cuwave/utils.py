@@ -1,5 +1,6 @@
 import copy
 import dataclasses
+import functools
 import itertools
 import warnings
 from collections.abc import Callable, Sequence
@@ -18,10 +19,25 @@ TOL = 1e-6  # for `distribute`, so exact-boundary coordinates survive rounding
 # -------------------------------------- helpers --------------------------------------
 def _reparametrize(
     sim: Simulation, indicator: cpt.NDArray, grads: dict[str, cpt.NDArray]
-) -> cpt.NDArray:
-    """Chain d(cost)/d(mass, stiff) onto the indicator with `parametrization_jacobian`."""
+) -> cpt.NDArray | dict[str, cpt.NDArray]:
+    """Chain d(cost)/d(mass, stiff) onto the indicator, beside the fields `sim.gradients` names if any."""
     d_mass, d_stiff = sim.parametrization_jacobian(indicator)
-    return d_mass * grads["mass"] + d_stiff * grads["stiff"]
+    gradient = d_mass * grads["mass"] + d_stiff * grads["stiff"]
+    if not sim.gradients:
+        return gradient
+    return {"indicator": gradient, **{name: grads[name] for name in sim.gradients}}
+
+
+def _add(total, shot):
+    """`shot` added into `total` in place, each a field or a dict of fields, `total` None for none yet."""
+    if total is None:
+        return shot
+    if isinstance(shot, dict):
+        for name, field in shot.items():
+            total[name] += field
+    else:
+        total += shot
+    return total
 
 
 def _replicate(value, device: int):
@@ -31,8 +47,12 @@ def _replicate(value, device: int):
             return value
         with cp.cuda.Device(device):
             return value.copy()
+
+    # the containers, element by element
     if isinstance(value, (list, tuple)):
         return type(value)(_replicate(v, device) for v in value)
+    if isinstance(value, dict):
+        return {k: _replicate(v, device) for k, v in value.items()}
     if isinstance(value, Sensors):
         twin = copy.copy(value)
         vars(twin).update({k: _replicate(v, device) for k, v in vars(value).items()})
@@ -416,7 +436,7 @@ def misfit_gradient(
     objective: Callable = l2_misfit,
     adjoint: Callable = sensitivity,
     devices: Sequence[int] | None = None,
-) -> tuple[float, cpt.NDArray]:
+) -> tuple[float, cpt.NDArray | dict[str, cpt.NDArray]]:
     """Misfit summed over the shots and its derivative with respect to `indicator`.
 
     Args:
@@ -435,7 +455,8 @@ def misfit_gradient(
 
     Returns:
         (cost, gradient), the gradient a field over the padded grid, already
-        reparametrized from (mass, stiff) onto `indicator`.
+        reparametrized from (mass, stiff) onto `indicator`. Where `sim.gradients`
+        names fields, a dict of it under "indicator" and of each of those.
     """
     if devices is not None:
         parts = _spread(
@@ -447,15 +468,14 @@ def misfit_gradient(
             sources,
             observed,
         )
-        return sum(c for c, _ in parts), sum(g for _, g in parts)
-    cost = 0.0
-    gradient = cp.zeros(sim.Nx_padded, dtype=sim.dtype)
+        return sum(c for c, _ in parts), functools.reduce(_add, (g for _, g in parts))
+    cost, gradient = 0.0, None
     for source, data in zip(sources, observed):
         shot_cost, grads, _, _ = adjoint(
             sim, source, indicator, sensors.nodes, sensors.objective(objective(data))
         )
         cost += shot_cost
-        gradient += _reparametrize(sim, indicator, grads)
+        gradient = _add(gradient, _reparametrize(sim, indicator, grads))
     return cost, gradient
 
 
@@ -494,7 +514,7 @@ def response_gradient(
     sensors: cpt.NDArray[cp.int32],
     objective: Callable,
     adjoint: Callable = sensitivity,
-) -> tuple[float, cpt.NDArray]:
+) -> tuple[float, cpt.NDArray | dict[str, cpt.NDArray]]:
     """Cost of one shot and its derivative with respect to `indicator`.
 
     Args:
@@ -507,8 +527,7 @@ def response_gradient(
             where the stored history no longer fits.
 
     Returns:
-        (cost, gradient), the gradient a field over the padded grid, already
-        reparametrized from (mass, stiff) onto `indicator`.
+        (cost, gradient) as `misfit_gradient` returns them.
     """
     cost, grads, _, _ = adjoint(sim, source, indicator, sensors, objective)
     return cost, _reparametrize(sim, indicator, grads)

@@ -1,6 +1,7 @@
 // Prepended by wave.compile_kernels: stencils.preamble, then common.cuh.
 // Compile-time configuration this file responds to:
 //   NDIM = 1 | 2 | 3
+//   DAMPING_GRADIENT
 
 #if NDIM == 1
 #define AXIS_PARAMS const real_t f0, const int N0
@@ -123,6 +124,9 @@ __global__ void gradient_kernel(real_t *__restrict__ g_mass,
                                 const real_t *__restrict__ u2,
                                 const real_t *__restrict__ l1, const real_t lam,
                                 const real_t mu, const real_t mf,
+#ifdef DAMPING_GRADIENT
+                                real_t *__restrict__ g_damp, const real_t md,
+#endif
                                 const int clamped, const int cs, AXIS_PARAMS) {
   INTERIOR_OR_RETURN;
   AXIS_GEOM;
@@ -135,6 +139,9 @@ __global__ void gradient_kernel(real_t *__restrict__ g_mass,
       continue;
     const int n = c * cs + idx;
     g_mass[n] -= mf * l1[n] * (u2[n] - 2.f * u1[n] + u0[n]);
+#ifdef DAMPING_GRADIENT
+    g_damp[n] -= md * l1[n] * (u2[n] - u0[n]); // dJ/ddamping: the first one
+#endif
   }
 
   // dJ/dgamma on the node: forward against adjoint under the normal coupling,

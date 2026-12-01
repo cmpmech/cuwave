@@ -9,6 +9,8 @@ where the divergence acting on $\lambda$ is the **transpose** of the forward one
 $$\frac{dJ}{dm}\bigg|_i=-\frac{1}{\Delta t^2}\sum_t\lambda_i^t\left(u_i^t-2u_i^{t-1}+u_i^{t-2}\right)$$
 $$\frac{dJ}{dk}\bigg|_i=\sum_t\frac{\partial}{\partial k_i}\left[\lambda^t\cdot\nabla\cdot(k\nabla u^{t-1})\right]$$
 Both are exact derivatives of the **discretization**, not of the PDE. And both differentiate the residual rather than the update, which is why neither carries the $\Delta t^2$ that the forward step folds into $f_d$: the mass term gets it back as `inv_dt2`, and the stiffness term runs on $F_d=f_d/\Delta t^2$, i.e. $2c_0^2/h_d^2$ (`ScalarWave`) or $2/h_d^2$ (`AcousticWave`)
+The damping $d$ enters the residual as $\tfrac{d}{2\Delta t}\left(u^t-u^{t-2}\right)$, so under `DAMPING_GRADIENT` (set by `Simulation.compile_flags` once `gradients` names `"damping"`) a third sum rides along every mass term, the first difference in place of the second
+$$\frac{dJ}{dd}\bigg|_i=-\frac{1}{2\Delta t}\sum_t\lambda_i^t\left(u_i^t-u_i^{t-2}\right)$$
 The prelude of [cuda_scalar](cuda_scalar.md) is prepended here too, so `real_t`, the coefficient accessors and the mirrored taps are not repeated
 
 ## the transposed operator
@@ -100,7 +102,7 @@ the split launch: one node per thread, the near-wall columns of the fast axis pa
 **aim**
 add one time step's contribution to both gradient sums
 **input args**
-`g_mass`, `g_stiff`: the two accumulators over the padded grid, added into; `u0, u1, u2`: the forward triplet $u^{t-2}, u^{t-1}, u^{t}$; `l1`: $\lambda^{t}$, named after `u1` because the stiffness term pairs the two; `stiff`: array of $k$; `inv_dt2`: $1/\Delta t^2$; `F0, F1, F2`: per-axis factors $f_d/\Delta t^2$; `N0, N1, N2`, `s0, s1`: grid dimensions and strides as in `fd_kernel`
+`g_mass`, `g_stiff`: the two accumulators over the padded grid, added into; `u0, u1, u2`: the forward triplet $u^{t-2}, u^{t-1}, u^{t}$; `l1`: $\lambda^{t}$, named after `u1` because the stiffness term pairs the two; `stiff`: array of $k$; `inv_dt2`: $1/\Delta t^2$; under `DAMPING_GRADIENT` `g_damp`, `md`: the damping accumulator and $1/(2\Delta t)$; `F0, F1, F2`: per-axis factors $f_d/\Delta t^2$; `N0, N1, N2`, `s0, s1`: grid dimensions and strides as in `fd_kernel`
 **internal args**
 `uc, lc, sc`: central entries of $u^{t-1}$, $\lambda^t$ and $k$; `g`: the stiffness gradient summed over the axes
 **how?**
@@ -124,14 +126,14 @@ same grid mapping as `gradient_kernel`
 **aim**
 step the adjoint field one level and add the gradient contribution of the level it steps from, in one pass over the grid
 **input args**
-`l0`: $\lambda^{t+2}$, overwritten with $\lambda^{t}$; `l1`: $\lambda^{t+1}$; `g_mass`, `g_stiff`: the two accumulators, added into; `u1`: the stored forward field paired with `l1`, the middle slot of its triplet; `stiff`, `minv`, `derive_inertia`, and under `USE_DAMPING` `damping`, `dt`: as in `fd_kernel`; `dirichlet`: as in `adjoint_kernel`; `mf`: $1/\Delta t^2$; `f0, f1, f2`: the per-axis factors of `fd_kernel`; `N0, N1, N2`, `s0, s1`: as above
+`l0`: $\lambda^{t+2}$, overwritten with $\lambda^{t}$; `l1`: $\lambda^{t+1}$; `g_mass`, `g_stiff`: the two accumulators, added into; `u1`: the stored forward field paired with `l1`, the middle slot of its triplet; `stiff`, `minv`, `derive_inertia`, and under `USE_DAMPING` `damping`, `dt`: as in `fd_kernel`; `dirichlet`: as in `adjoint_kernel`; `mf`: $1/\Delta t^2$; under `DAMPING_GRADIENT` `g_damp`, `md`: as in `gradient_kernel`; `f0, f1, f2`: the per-axis factors of `fd_kernel`; `N0, N1, N2`, `s0, s1`: as above
 **internal args**
 `uc, lc, sc`: central entries of $u$, $\lambda^{t+1}$ and $k$; `div_l`, `g`: the transposed divergence of `adjoint_kernel` and the stiffness bracket of `gradient_kernel`, summed over the axes; `mi`: inverse inertia; `lo, ln`: the old and the new adjoint level at the node
 **how?**
 - the step is `adjoint_kernel`'s, damped or not, and the stiffness term is that of `gradient_kernel` for $\lambda^{t+1}$, whose stencil the step has already loaded; a `deep` block takes the deep forms of both, any other the wall forms along its near-wall axes
 - the mass term is summed by parts in time: with $\lambda$ and $u$ both zero past their ends, the two second differences trade places exactly
 $$\sum_t\lambda_i^t\left(u_i^t-2u_i^{t-1}+u_i^{t-2}\right)=\sum_t u_i^{t-1}\left(\lambda_i^{t-1}-2\lambda_i^{t}+\lambda_i^{t+1}\right)$$
-and the second difference of $\lambda$ is what the step has in registers, `ln - 2 lc + lo`, so the forward field is read at the middle slot only, not as a triplet
+and the second difference of $\lambda$ is what the step has in registers, `ln - 2 lc + lo`, so the forward field is read at the middle slot only, not as a triplet; the damping term trades its first differences the same way, $\sum_t\lambda_i^t\left(u_i^t-u_i^{t-2}\right)=\sum_tu_i^{t-1}\left(\lambda_i^{t-1}-\lambda_i^{t+1}\right)$, which is `ln - lo`
 - what the step does not see is the adjoint load the sensors add afterwards, which `adjoint_excitation_kernel` accounts for
 - the same derivative as `gradient_kernel`, not an approximation, which reads three history fields and $\lambda$ again in a launch of its own; `reconstruction_sensitivity` still pairs whole triplets there
 ### adjoint_excitation_kernel
@@ -140,11 +142,11 @@ one thread per sensor, as `excitation_kernel`; it lives in `kernels/common.cuh` 
 **aim**
 inject the adjoint signal and add its share of the mass gradient, the part of $\lambda$'s second difference `adjoint_gradient_kernel` steps past
 **input args**
-`l2`: the adjoint level just stepped, added into; `signal`, `offset`, `lin_index`, `num_sensors`, `weight`: as in `excitation_kernel`; `g_mass`: the mass accumulator; `u1`: the stored forward field `adjoint_gradient_kernel` paired with the same step; `mf`: $1/\Delta t^2$, as in `adjoint_gradient_kernel`
+`l2`: the adjoint level just stepped, added into; `signal`, `offset`, `lin_index`, `num_sensors`, `weight`: as in `excitation_kernel`; `g_mass`: the mass accumulator; `u1`: the stored forward field `adjoint_gradient_kernel` paired with the same step; `mf`: $1/\Delta t^2$, as in `adjoint_gradient_kernel`; under `DAMPING_GRADIENT` `g_damp`, `md`: as there, and `length`: the accumulator's length, the node count where the components of a vector field fold onto their node, the field's where they keep apart
 **internal args**
 `n`: the flat index of the sensor; `load`: the injected value
 **how?**
-- `l2` and `g_mass` both take `atomicAdd`, since a sensor may repeat a node
+- `l2` and `g_mass` both take `atomicAdd`, since a sensor may repeat a node, and so does `g_damp`, at `n % length`
 ### pml_aux_kernel
 **parallelization**
 as `pml_kernel`, one thread per slab node of axis `d`; launched before `pml_adjoint_kernel` in every adjoint step

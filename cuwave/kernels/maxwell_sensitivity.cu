@@ -3,6 +3,7 @@
 //   NDIM = 2 | 3
 //   CONDUCTOR_FACES
 //   USE_MAGNETIC
+//   DAMPING_GRADIENT
 
 #if NDIM == 1
 #error "a single in-plane component has no curl; use maxwell.ElectricWave"
@@ -83,18 +84,30 @@ __global__ void gradient_kernel(real_t *__restrict__ g_mass,
                                 const real_t *__restrict__ u1,
                                 const real_t *__restrict__ u2,
                                 const real_t *__restrict__ l1, const real_t mf,
+#ifdef DAMPING_GRADIENT
+                                real_t *__restrict__ g_damp, const real_t md,
+#endif
                                 const int cs, AXIS_PARAMS) {
   INTERIOR_OR_RETURN;
   AXIS_GEOM;
 
   // dJ/dpermittivity on the component points: no neighbour and no material load
+#ifdef DAMPING_GRADIENT
+  real_t first = 0; // and dJ/ddamping, the components summed onto the node
+#endif
 #pragma unroll
   for (int c = 0; c < NDIM; ++c) {
     if (A[c] > NN[c] - 3)
       continue;
     const int n = c * cs + idx;
     g_mass[n] -= mf * l1[n] * (u2[n] - 2.f * u1[n] + u0[n]);
+#ifdef DAMPING_GRADIENT
+    first += l1[n] * (u2[n] - u0[n]);
+#endif
   }
+#ifdef DAMPING_GRADIENT
+  g_damp[idx] -= md * first;
+#endif
 
 #ifdef USE_MAGNETIC
   AXIS_FACTORS;

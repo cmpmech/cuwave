@@ -414,8 +414,9 @@ class MaxwellWave(Simulation):
         nu = [grads["nu"]] if self.magnetic else []
         if self._fuses_pair():
             args, launch = self._fused_launch(mat, ("-DGRADIENT",))
-            args += [grads["mass"], None, mf, *nu]
-            at = len(args) - 2 - len(nu)
+            args += [grads["mass"], None, mf]
+            at = len(args) - 2
+            args += [*self.damping_gradient_args(grads), *nu]
 
             def fused_gradient_step(l0, l1, u1):
                 args[0], args[1], args[2], args[at] = l0, l1, l0, u1
@@ -432,13 +433,15 @@ class MaxwellWave(Simulation):
         _, cargs, uargs = self._pair_args(mat)
         cargs += [*nu, None] if self.magnetic else []
         uargs += [grads["mass"], None, mf]
+        at = len(uargs) - 2
+        uargs += self.damping_gradient_args(grads)
 
         def adjoint_gradient_step(l0, l1, u1):
             cargs[0] = l1
             if self.magnetic:
                 cargs[-1] = u1
             curl_kernel(grid, block, cargs)
-            uargs[0], uargs[1], uargs[2], uargs[-2] = l0, l1, l0, u1
+            uargs[0], uargs[1], uargs[2], uargs[at] = l0, l1, l0, u1
             fd_kernel(grid, block, uargs)
             return l0
 
@@ -596,6 +599,8 @@ class MaxwellWave(Simulation):
         if self.magnetic:
             grads["nu"] = cp.zeros((self.npairs, *self.Nx_padded), dtype=self.dtype)
             grads["design"] = mat["nu"]
+        if "damping" in self.gradients:
+            grads["damping"] = cp.zeros(self.Nx_padded, dtype=self.dtype)
         return grads
 
     def finalize_gradients(self, grads: dict, kernels: cp.RawModule) -> dict:
@@ -610,7 +615,10 @@ class MaxwellWave(Simulation):
             for p, axes in enumerate(PAIRS[self.ndim][self.ndim :]):
                 density = grads["nu"][p] * wall_weights(self, axes)
                 g_stiff += pair_average_adjoint(self, density, grads["design"], axes)
-        return {"mass": g_mass, "stiff": g_stiff}
+        out = {"mass": g_mass, "stiff": g_stiff}
+        if "damping" in grads:
+            out["damping"] = grads["damping"]  # the update's inertia carries W already
+        return out
 
     def _density_args(self, grads: dict) -> list:
         """The accumulator head shared by the gradient and Frechet closures."""
@@ -632,6 +640,7 @@ class MaxwellWave(Simulation):
             + [None, None, None, None]
             + [
                 self.dtype(1.0 / self.dt**2),
+                *self.damping_gradient_args(grads),
                 np.int32(self.comp_stride),
                 *axis_geometry(self, inv_dx),
             ]

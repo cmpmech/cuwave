@@ -37,6 +37,7 @@ from .wave import (
     flatten_indices,
     grid_block,
     owner_hits,
+    pair_average,
     pair_average_adjoint,
     point_average_adjoint,
     tile_counts,
@@ -166,6 +167,7 @@ class ElasticWave(Simulation):
     wavespeed_s: float = None  # shear wave speed
     plane: str = "strain"  # "strain" or "stress", 2D only
     relaxation: Relaxation | None = None  # the material's own attenuation, None lossless
+    attenuation: cpt.NDArray | None = None  # nodal scale on it: Q / attenuation, None 1
 
     kernel_path = KERNEL_PATH
     sensitivity_path = SENSITIVITY_PATH
@@ -228,19 +230,30 @@ class ElasticWave(Simulation):
                 f"axis for both closures"
             )
 
-        # the relaxation, fitted to the step's dt
+        # the relaxation, fitted to the step's dt, and the scale it takes per node
         if self.relaxation is not None:
             if self.pml is not None:
                 raise ValueError("a relaxation takes no pml: line the faces with a sponge")
             self.zener = zener(self.relaxation, self.dt)
+        if self.attenuation is not None:
+            if self.relaxation is None:
+                raise ValueError("an attenuation scales a relaxation: set one")
+            if tuple(self.attenuation.shape) != tuple(self.Nx_padded):
+                raise ValueError(
+                    f"attenuation is {self.attenuation.shape}, not the padded grid "
+                    f"{self.Nx_padded}"
+                )
+            # a negative scale is a gain, and a NaN fails the comparison too
+            if not bool(cp.all(self.attenuation >= 0.0)):
+                raise ValueError("attenuation must be non-negative everywhere")
 
     @property
     def compile_flags(self) -> tuple[str, ...]:
-        """The base flags, plus `-DUSE_PML` folding the layer into both step kernels and `-DRELAXATION` the memory."""
+        """The base flags, plus `-DUSE_PML` folding the layer into both step kernels, `-DRELAXATION` the memory and `-DATTENUATION` its scale."""
         flags = super().compile_flags + (("-DUSE_PML",) if self.pml is not None else ())
         if self.relaxation is not None:
             flags += (f"-DRELAXATION={self.relaxation.mechanisms}",)
-        return flags
+        return flags + (("-DATTENUATION",) if self.attenuation is not None else ())
 
     @property
     def radius(self) -> int:
@@ -308,6 +321,10 @@ class ElasticWave(Simulation):
         mat = {"gamma": cp.ascontiguousarray(indicator, dtype=self.dtype)}
         if self.damping is not None:
             mat["damping"] = self.damping
+        if self.attenuation is not None:
+            mat["attenuation"] = cp.ascontiguousarray(
+                self.attenuation, dtype=self.dtype
+            )
         return mat
 
     def point_inverse_inertia(
@@ -367,9 +384,12 @@ class ElasticWave(Simulation):
             fold, memory = self._pml_fold(adjoint)
             sargs += fold
             uargs += fold
+
+        # the relaxation's memory, coefficients and scale, after the pml it never meets
         if self.relaxation is not None:
             memory = [self._relaxation_memory()]
             sargs += [memory[0], self._relaxation_coefficients()]
+            sargs += [mat["attenuation"]] if self.attenuation is not None else []
 
         def fd_step(u0, u1, u2):
             sargs[0] = u1
@@ -446,6 +466,7 @@ class ElasticWave(Simulation):
             args, launch = self._fused_launch(mat, ("-DGRADIENT",))
             args += [*self._density_args(grads), None, mf]
             at = len(args) - 2
+            args += self.damping_gradient_args(grads)
 
             def fused_gradient_step(l0, l1, u1):
                 args[0], args[1], args[2], args[at] = l0, l1, l0, u1
@@ -466,14 +487,20 @@ class ElasticWave(Simulation):
         sargs += [*self._density_args(grads)[1:], None]
         uargs += [grads["mass"], None, mf]
         at = len(sargs) - 1, len(uargs) - 2
+        uargs += self.damping_gradient_args(grads)
         memory = []
         if self.pml is not None:
             fold, memory = self._pml_fold(True)
             sargs += fold
             uargs += fold
+
+        # the relaxation's arguments, and the accumulators of its scale's density
         if self.relaxation is not None:
             memory = [self._relaxation_memory()]
             sargs += [memory[0], self._relaxation_coefficients()]
+            sargs += [mat["attenuation"]] if self.attenuation is not None else []
+            if "attenuation" in self.gradients:
+                sargs += [grads[k] for k in ("a_normal", "a_shear") if k in grads]
 
         def adjoint_gradient_step(l0, l1, u1):
             sargs[0], sargs[at[0]] = l1, u1
@@ -651,13 +678,14 @@ class ElasticWave(Simulation):
         return cp.zeros((rows, *self.Nx_padded), dtype=self.dtype)
 
     def _relaxation_coefficients(self) -> cpt.NDArray:
-        """`c0` then `(a, read, drive)` per mechanism, the trapezoidal update centred on the step."""
+        """`c0` then `(a, read, drive)` per mechanism, the trapezoidal update centred on the step; under an attenuation `1 - c0`, the unit body's correction."""
         rates, weights, _ = self.zener
         half = 0.5 * rates * self.dt
         a = (1.0 - half) / (1.0 + half)
         b = 2.0 * half * weights / (1.0 + half)
         rows = np.stack([a, 0.5 * (1.0 + a), b], axis=1).ravel()
-        return cp.asarray([1.0 - 0.5 * b.sum(), *rows], dtype=self.dtype)
+        first = 0.5 * b.sum() if self.attenuation is not None else 1.0 - 0.5 * b.sum()
+        return cp.asarray([first, *rows], dtype=self.dtype)
 
     def damping_args(self, mat: dict) -> list:
         """The damping field and the step it is scaled by, if there is one."""
@@ -710,6 +738,12 @@ class ElasticWave(Simulation):
         }
         if self.ndim > 1:
             grads["shear"] = cp.zeros((self.npairs, *self.Nx_padded), dtype=self.dtype)
+        if "damping" in self.gradients:
+            grads["damping"] = cp.zeros_like(grads["mass"])
+        if "attenuation" in self.gradients:
+            grads["a_normal"] = cp.zeros_like(grads["normal"])
+            if self.ndim > 1:
+                grads["a_shear"] = cp.zeros_like(grads["shear"])
         # the point averages have a design dependent chain rule, so keep the field
         grads["design"] = mat["gamma"]
         return grads
@@ -726,7 +760,20 @@ class ElasticWave(Simulation):
         for p, axes in enumerate(PAIRS[self.ndim][self.ndim :]):
             density = grads["shear"][p] * self.point_weights(axes)
             g_stiff += pair_average_adjoint(self, density, gamma, axes)
-        return {"mass": g_mass, "stiff": g_stiff}
+        out = {"mass": g_mass, "stiff": g_stiff}
+        if "damping" in grads:
+            # each component point reads the damping of its storage node
+            out["damping"] = sum(
+                grads["damping"][c] * self.point_weights((c,))
+                for c in range(self.ncomp)
+            )
+        if "a_normal" in grads:
+            # every stress point reads the scale of its storage node, times its gamma
+            out["attenuation"] = grads["a_normal"] * gamma * self.point_weights(())
+            for p, axes in enumerate(PAIRS[self.ndim][self.ndim :]):
+                weight = pair_average(self, gamma, axes) * self.point_weights(axes)
+                out["attenuation"] += grads["a_shear"][p] * weight
+        return out
 
     def _density_args(self, grads: dict) -> list:
         """The accumulator and material head shared by the gradient and Frechet closures."""
@@ -750,6 +797,7 @@ class ElasticWave(Simulation):
                 self.dtype(self.lame),
                 self.dtype(self.shear),
                 self.dtype(1.0 / self.dt**2),
+                *self.damping_gradient_args(grads),
                 face_mask(self, Clamped),
                 np.int32(self.comp_stride),
                 *axis_geometry(self, inv_dx),

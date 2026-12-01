@@ -4,9 +4,12 @@
 //   USE_DAMPING
 //   USE_PML
 //   RELAXATION = L (no pml, no TILE, no STEPS): L memory variables a stress
+//   ATTENUATION (with RELAXATION): a nodal scale on the relaxation
+//   ATTENUATION_GRADIENT (with ATTENUATION, GRADIENT): and its gradient density
 //   TILE0, TILE1, TILE2 (no pml): the fused step's tile
 //   STEPS, TILE0, TILE1, ROWS (2D, no pml): the blocked step's
 //   GRADIENT (no STEPS): the step adds the gradient densities of u1 against v1
+//   DAMPING_GRADIENT (with GRADIENT): and the damping one, per component point
 
 #ifdef USE_PML
 // the slowest axis' blocks alternately from either end, so the slabs there run
@@ -103,19 +106,52 @@
   , real_t *__restrict__ g_normal, const real_t *__restrict__ v1
 #define SHEAR_ROWS
 #endif
+#ifdef DAMPING_GRADIENT
+#define MASS_GRADIENT                                                          \
+  , real_t *__restrict__ g_mass, const real_t *__restrict__ v1,                \
+      const real_t mf, real_t *__restrict__ g_damp, const real_t md
+#else
 #define MASS_GRADIENT                                                          \
   , real_t *__restrict__ g_mass, const real_t *__restrict__ v1, const real_t mf
+#endif
 #else
 #define STIFFNESS_GRADIENT
 #define MASS_GRADIENT
 #endif
 
-// the memory variables, RELAXATION rows per Voigt row, and their coefficients
-#ifdef RELAXATION
+// the memory, RELAXATION rows a Voigt row, coefficients, scale, accumulators
+#if defined(ATTENUATION_GRADIENT) && defined(GRADIENT) && NDIM >= 2
+#define RELAXATION_ARGS                                                        \
+  , real_t *__restrict__ memory, const real_t *__restrict__ coef,              \
+      const real_t *__restrict__ attenuation, real_t *__restrict__ a_normal,   \
+      real_t *__restrict__ a_shear
+#define ATTENUATION_DENSITY , corr, a_normal, a_shear
+#elif defined(ATTENUATION_GRADIENT) && defined(GRADIENT)
+#define RELAXATION_ARGS                                                        \
+  , real_t *__restrict__ memory, const real_t *__restrict__ coef,              \
+      const real_t *__restrict__ attenuation, real_t *__restrict__ a_normal
+#define ATTENUATION_DENSITY , corr, a_normal
+#elif defined(ATTENUATION)
+#define RELAXATION_ARGS                                                        \
+  , real_t *__restrict__ memory, const real_t *__restrict__ coef,              \
+      const real_t *__restrict__ attenuation
+#elif defined(RELAXATION)
 #define RELAXATION_ARGS                                                        \
   , real_t *__restrict__ memory, const real_t *__restrict__ coef
 #else
 #define RELAXATION_ARGS
+#endif
+#ifndef ATTENUATION_DENSITY
+#define ATTENUATION_DENSITY
+#endif
+
+// relaxes the Voigt rows s in place, under ATTENUATION keeping the correction
+#ifdef ATTENUATION
+#define RELAX(s)                                                               \
+  real_t corr[NVOIGT];                                                         \
+  relax(memory, coef, attenuation[idx], idx, cs, s, corr)
+#else
+#define RELAX(s) relax(memory, coef, idx, cs, s)
 #endif
 
 template <int DEEP>
@@ -312,7 +348,27 @@ nodal_force(const real_t *__restrict__ sigma, const int idx, const int cs,
   return force;
 }
 
-#ifdef RELAXATION
+#if defined(RELAXATION) && defined(ATTENUATION)
+// s loses scale times the correction r of the body at unit drive, as below
+__device__ __forceinline__ void relax(real_t *__restrict__ memory,
+                                      const real_t *__restrict__ coef,
+                                      const real_t scale, const int idx,
+                                      const int cs, real_t *s, real_t *r) {
+#pragma unroll
+  for (int v = 0; v < NVOIGT; ++v) {
+    real_t out = coef[0] * s[v];
+#pragma unroll
+    for (int l = 0; l < RELAXATION; ++l) {
+      real_t *__restrict__ m = memory + (l * NVOIGT + v) * cs + idx;
+      const real_t old = *m;
+      out += coef[3 * l + 2] * old;
+      *m = coef[3 * l + 1] * old + coef[3 * l + 3] * s[v];
+    }
+    r[v] = out;
+    s[v] -= scale * out;
+  }
+}
+#elif defined(RELAXATION)
 // the node's Voigt rows s relaxed by their memory variables, each settled in
 // place: s <- c0 s - sum read_l m_l, then m_l <- a_l m_l + drive_l s
 __device__ __forceinline__ void relax(real_t *__restrict__ memory,
@@ -363,11 +419,24 @@ stiffness_density(const real_t *eps, const real_t *__restrict__ v1,
 #endif
                   const int idx, const int cs, const int *A, const int *S,
                   const int *NN, const real_t *F, const real_t lam,
-                  const real_t mu, const int clamped) {
+                  const real_t mu, const int clamped
+#ifdef ATTENUATION_GRADIENT
+                  ,
+                  const real_t *corr, real_t *__restrict__ a_normal
+#if NDIM >= 2
+                  ,
+                  real_t *__restrict__ a_shear
+#endif
+#endif
+) {
   real_t eu[NDIM];
   const int zeroed =
       normal_strains<DEEP>(v1, idx, cs, A, S, NN, F, clamped, eu);
   g_normal[idx] -= normal_form(eps, eu, lam, mu, zeroed);
+#ifdef ATTENUATION_GRADIENT
+  // the scale takes the correction off the stresses, so its density adds
+  a_normal[idx] += normal_form(corr, eu, lam, mu, zeroed);
+#endif
 
 #if NDIM >= 2
 #pragma unroll
@@ -377,8 +446,11 @@ stiffness_density(const real_t *eps, const real_t *__restrict__ v1,
       if (!shear_point<DEEP>(k, l, A, NN))
         continue;
       const int v = PAIR_ROW(k, l);
-      g_shear[(v - NDIM) * cs + idx] -=
-          mu * eps[v] * shear_strain<DEEP>(v1, idx, cs, k, l, A, S, NN, F);
+      const real_t e = shear_strain<DEEP>(v1, idx, cs, k, l, A, S, NN, F);
+      g_shear[(v - NDIM) * cs + idx] -= mu * eps[v] * e;
+#ifdef ATTENUATION_GRADIENT
+      a_shear[(v - NDIM) * cs + idx] += mu * corr[v] * e;
+#endif
     }
 #endif
 }
@@ -770,16 +842,16 @@ stress_kernel(const real_t *__restrict__ u1, real_t *__restrict__ sigma,
   const int zeroed =
       BY_DEEP(deep, strain_point, u1, idx, cs, A, S, NN, F, clamped, eps);
 #ifdef RELAXATION
-  relax(memory, coef, idx, cs, eps);
+  RELAX(eps);
 #endif
   BY_DEEP(deep, stiffness_density, eps, v1, g_normal SHEAR_ROWS, idx, cs, A, S,
-          NN, F, lam, mu, clamped);
+          NN, F, lam, mu, clamped ATTENUATION_DENSITY);
   BY_DEEP(deep, stress_of, eps, zeroed, gamma, idx, A, S, NN, lam, mu, sig);
 #else
   BY_DEEP(deep, stress_point, u1, gamma, idx, cs, A, S, NN, F, lam, mu, clamped,
           sig);
 #ifdef RELAXATION
-  relax(memory, coef, idx, cs, sig);
+  RELAX(sig);
 #endif
 #endif
 #ifdef USE_PML
@@ -838,6 +910,9 @@ fd_kernel(const real_t *__restrict__ u0, const real_t *__restrict__ u1,
 #ifdef GRADIENT
     // dJ/dmass by parts in time: v against the second difference of lambda
     g_mass[n] -= mf * v1[n] * (next - 2.f * u1[n] + u0[n]);
+#ifdef DAMPING_GRADIENT
+    g_damp[n] -= md * v1[n] * (next - u0[n]); // and dJ/ddamping the first
+#endif
 #endif
     u2[n] = next;
   }
@@ -875,6 +950,10 @@ __launch_bounds__(THREADS, (STENCIL_RADIUS > 2 ? 1024 : 1536) / THREADS)
                  real_t *__restrict__ g_mass, real_t *__restrict__ g_normal,
                  real_t *__restrict__ g_shear, const real_t *__restrict__ v1,
                  const real_t mf
+#ifdef DAMPING_GRADIENT
+                 ,
+                 real_t *__restrict__ g_damp, const real_t md
+#endif
 #endif
     ) {
   extern __shared__ real_t ss[]; // NVOIGT * RING
@@ -948,6 +1027,9 @@ __launch_bounds__(THREADS, (STENCIL_RADIUS > 2 ? 1024 : 1536) / THREADS)
 #endif
 #ifdef GRADIENT
     g_mass[n] -= mf * v1[n] * (next - 2.f * u1[n] + u0[n]);
+#ifdef DAMPING_GRADIENT
+    g_damp[n] -= md * v1[n] * (next - u0[n]);
+#endif
 #endif
     u2[n] = next;
   }

@@ -13,6 +13,9 @@ they are pinned on a real leapfrog run against the exact 1D solution.
 
 `devices` spreads the shots over threads, one stream each, so it must reproduce the
 serial cost and gradient; two entries naming the same GPU exercise that on one card.
+Where `Simulation.gradients` names fields, `misfit_gradient` returns them beside the
+indicator gradient, which stays bit for bit the one it returns alone, each summed over
+the shots, serially and spread alike.
 """
 
 import unittest
@@ -23,7 +26,7 @@ import numpy as np
 from cuwave.backend import ON_GPU, cp
 from cuwave.scalar import ScalarWave
 from cuwave.signals import ricker
-from cuwave.sensitivity import reconstruction_sensitivity, sensitivity
+from cuwave.sensitivity import l2_misfit, reconstruction_sensitivity, sensitivity
 from cuwave.utils import (
     Sensors,
     intensity,
@@ -194,6 +197,32 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ExtraGradientTest(unittest.TestCase):
+    def test_misfit_gradient_returns_them_beside_the_indicator_one(self):
+        sim = _sim(N=80)
+        damping = cp.zeros(sim.Nx_padded, dtype=sim.dtype)
+        damping[:, 24:] = 2.0
+        sim = replace(sim, damping=damping)
+        signal = ricker(np.arange(80) * sim.dt, 1.0, 4.0)
+        sources = shots(sim, [[0.5, 0.5], [2.5, 1.0]], signal)
+        sensors = Sensors(sim, [[0.5, 2.5], [2.5, 2.5]])
+        gamma = cp.ones(sim.Nx_padded, dtype=sim.dtype)
+        observed = measure(sim, sources, gamma, sensors)
+        gamma[12:18, 12:18] = 0.8
+        args = (sources, gamma, sensors, observed)
+        cost, plain = misfit_gradient(sim, *args)
+        flagged = replace(sim, gradients=("damping",))
+        flagged_cost, both = misfit_gradient(flagged, *args)
+        self.assertEqual(flagged_cost, cost)
+        np.testing.assert_array_equal(cp.asnumpy(both["indicator"]), cp.asnumpy(plain))
+        shot = [
+            sensitivity(flagged, s, gamma, sensors.nodes, sensors.objective(objective))
+            for s, objective in zip(sources, map(l2_misfit, observed))
+        ]
+        damped = shot[0][1]["damping"] + shot[1][1]["damping"]
+        np.testing.assert_array_equal(cp.asnumpy(both["damping"]), cp.asnumpy(damped))
+
+
 @unittest.skipUnless(ON_GPU, "needs a CUDA device")
 class DevicesTest(unittest.TestCase):
     def setUp(self):
@@ -217,6 +246,16 @@ class DevicesTest(unittest.TestCase):
         spread = measure(self.sim, self.sources, self.gamma, self.sensors, [0, 0])
         for a, b in zip(serial, spread):
             np.testing.assert_array_equal(cp.asnumpy(a), cp.asnumpy(b))
+
+    def test_the_spread_extra_gradients_match_the_serial_ones(self):
+        sim = replace(self.sim, gradients=("damping",))
+        args = (sim, self.sources, self.gamma, self.sensors, self.observed)
+        _, serial = misfit_gradient(*args)
+        _, spread = misfit_gradient(*args, devices=[0, 0])
+        self.assertEqual(set(spread), {"indicator", "damping"})
+        for name in serial:
+            a, b = cp.asnumpy(spread[name]), cp.asnumpy(serial[name])
+            np.testing.assert_allclose(a, b, rtol=1e-10, atol=1e-14)
 
     def test_the_spread_cost_and_gradient_match_the_serial_ones(self):
         args = (self.sim, self.sources, self.gamma, self.sensors, self.observed)

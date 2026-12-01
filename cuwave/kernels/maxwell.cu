@@ -7,6 +7,7 @@
 //   TILE0, TILE1, TILE2 (the fused step's tile)
 //   STEPS, TILE0, TILE1, ROWS (2D, without USE_MAGNETIC)
 //   GRADIENT (no STEPS): the step adds the gradient densities of u1 against v1
+//   DAMPING_GRADIENT (with GRADIENT): and the damping one, summed onto the node
 
 #if NDIM == 1
 #error "a single in-plane component has no curl; use maxwell.ElectricWave"
@@ -89,7 +90,11 @@ __device__ __forceinline__ real_t pair_weight(const int k, const int l,
 #else
 #define CURL_GRADIENT
 #endif
-#ifdef GRADIENT
+#if defined(GRADIENT) && defined(DAMPING_GRADIENT)
+#define MASS_GRADIENT                                                          \
+  , real_t *__restrict__ g_mass, const real_t *__restrict__ v1,                \
+      const real_t mf, real_t *__restrict__ g_damp, const real_t md
+#elif defined(GRADIENT)
 #define MASS_GRADIENT                                                          \
   , real_t *__restrict__ g_mass, const real_t *__restrict__ v1, const real_t mf
 #else
@@ -251,6 +256,9 @@ fd_kernel(const real_t *__restrict__ u0, const real_t *__restrict__ u1,
   AXIS_GEOM;
   AXIS_FACTORS;
 
+#if defined(GRADIENT) && defined(DAMPING_GRADIENT)
+  real_t first = 0; // the components' share of dJ/ddamping, one write a node
+#endif
 #pragma unroll
   for (int c = 0; c < NDIM; ++c) {
     if (A[c] > NN[c] - 3)
@@ -268,9 +276,15 @@ fd_kernel(const real_t *__restrict__ u0, const real_t *__restrict__ u1,
 #ifdef GRADIENT
     // dJ/dpermittivity by parts in time: v against the second difference
     g_mass[n] -= mf * v1[n] * (next - 2.f * u1[n] + u0[n]);
+#ifdef DAMPING_GRADIENT
+    first += v1[n] * (next - u0[n]);
+#endif
 #endif
     u2[n] = next;
   }
+#if defined(GRADIENT) && defined(DAMPING_GRADIENT)
+  g_damp[idx] -= md * first;
+#endif
 }
 
 // ------------------------------------------------------------------------------------
@@ -518,6 +532,9 @@ __global__ void __launch_bounds__(THREADS)
           curl_component(v1, idx, cs, k, l, A, S, NN, E);
     }
 #endif
+#if defined(GRADIENT) && defined(DAMPING_GRADIENT)
+  real_t first = 0;
+#endif
 #pragma unroll
   for (int c = 0; c < NDIM; ++c) {
     if (A[c] > NN[c] - 3)
@@ -534,9 +551,15 @@ __global__ void __launch_bounds__(THREADS)
 #endif
 #ifdef GRADIENT
     g_mass[n] -= mf * v1[n] * (next - 2.f * u1[n] + u0[n]);
+#ifdef DAMPING_GRADIENT
+    first += v1[n] * (next - u0[n]);
+#endif
 #endif
     u2[n] = next;
   }
+#if defined(GRADIENT) && defined(DAMPING_GRADIENT)
+  g_damp[idx] -= md * first;
+#endif
 }
 #endif
 

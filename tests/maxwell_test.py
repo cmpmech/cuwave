@@ -37,7 +37,10 @@ own launches amend the update after the kernel has read it.
 A current source inside a uniformly conducting body has to act on it as on a damped
 particle: the curl terms cancel in the sum over the body, so the summed field, over the
 lossless run's, follows the particle's recursion to round-off. That pins the source's
-share of the damped divisor `1 + beta` to the inertia the kernel divides by.
+share of the damped divisor `1 + beta` to the inertia the kernel divides by. The
+conductivity gradient `Simulation.gradients` asks for is pinned against finite
+differences at a corner, a wall and the interior, on the pair, the fused step and the
+reverse march.
 """
 
 import itertools
@@ -80,6 +83,7 @@ from cuwave.utils import (
     Sensors,
     intensity,
     point_source,
+    response,
     response_gradient,
 )
 from cuwave.wave import (
@@ -843,6 +847,40 @@ class VectorGradientTest(unittest.TestCase):
 
     def test_the_reverse_march_reproduces_the_stored_gradient(self):
         self._check((26, 28), 2, adjoint=reconstruction_sensitivity)
+
+    def test_the_conductivity_gradient_matches_finite_differences(self):
+        for Nx, order, adjoint, fused in (
+            ((26, 28), 4, sensitivity, False),
+            ((26, 28), 4, sensitivity, True),
+            ((26, 28), 4, reconstruction_sensitivity, False),
+            ((16, 18, 20), 2, sensitivity, False),
+            ((16, 18, 20), 2, sensitivity, True),
+        ):
+            if fused and not ON_GPU:
+                continue  # the fused pair shares memory, a GPU's alone
+            name = adjoint.__name__
+            with self.subTest(grid=Nx, order=order, adjoint=name, fused=fused):
+                sim = _vector(Nx, space_order=order)
+                source, receivers, objective, indicator = self._problem(sim)
+                rng = np.random.default_rng(3)
+                scale = cp.asarray(rng.random(sim.Nx_padded) + 0.5)
+                field = 0.06 / sim.dt / sim.inverse_inertia(indicator) * scale
+                field = field.astype(sim.dtype)
+                sim = replace(sim, damping=field, gradients=("damping",))
+                args = (indicator, receivers.nodes, objective)
+
+                def cost_of(field):
+                    return response(replace(sim, damping=field), source, *args)[0]
+
+                with mock.patch.object(DielectricWave, "_fuses_pair", lambda _: fused):
+                    _, gradient = response_gradient(sim, source, *args, adjoint=adjoint)
+                # a corner, a wall and the interior, so a missing wall weight shows
+                nodes = [(1,) * sim.ndim, (1, *[n // 2 for n in Nx[1:]])]
+                nodes.append(tuple(n // 2 for n in Nx))
+                reference = _finite_difference(cost_of, sim.damping, nodes)
+                got = np.array([float(gradient["damping"][n]) for n in nodes])
+                error = np.abs(got - reference).max() / np.abs(reference).max()
+                self.assertLess(error, 1e-5)
 
     def test_a_designed_permeability_matches_finite_differences(self):
         # the USE_MAGNETIC path, which no shipped parametrization exercises

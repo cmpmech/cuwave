@@ -45,9 +45,9 @@ the $2^\textrm{ndim}$ cells a node is a corner of, for the scatter of the chain 
 **parallelization**
 one thread per node, accumulating the nodal density everywhere and the cell density where the node owns a cell
 **input args**
-`u0`, `u1`, `u2`: the forward triplet, the stiffness pairing with the middle slot; `l1`: the adjoint field $\boldsymbol{\lambda}^t$; `stencil`: $\hat{\mathbf{K}}$, row-major; `mass_factor`: $\rho_0V/\Delta t^2$, the cell weights $W$ left to the epilogue; `cs`: component stride; `N0, N1, N2`, `s0, s1`: geometry, no factors
+`u0`, `u1`, `u2`: the forward triplet, the stiffness pairing with the middle slot; `l1`: the adjoint field $\boldsymbol{\lambda}^t$; `stencil`: $\hat{\mathbf{K}}$, row-major; `mass_factor`: $\rho_0V/\Delta t^2$, the cell weights $W$ left to the epilogue; under `DAMPING_GRADIENT` `md`: $1/(2\Delta t)$; `cs`: component stride; `N0, N1, N2`, `s0, s1`: geometry, no factors
 **output args**
-`g_mass`: nodal inertia density, accumulated with `-=`; `g_cell`: cell stiffness density at the cell's low corner, accumulated with `-=`
+`g_mass`: nodal inertia density, accumulated with `-=`; `g_cell`: cell stiffness density at the cell's low corner, accumulated with `-=`; under `DAMPING_GRADIENT`, `g_damp`: nodal damping density, the adjoint against the first difference $u^t-u^{t-2}$ summed over the components, accumulated with `-=`, needing no $W$ since the lumped inertia the damping divides by carries it
 **how?**
 - the inertia density needs no neighbour and no material load, summing over components at the node
 - the stiffness density is the cell stencil contracted between the two fields over the cell's nodes, which is the second equation above

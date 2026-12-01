@@ -60,7 +60,7 @@ The reconstruction strip of [sensitivity](sensitivity.md) follows `reach` $=2r-1
 
 | member | signature | description |
 |---|---|---|
-| constructor | `ElasticWave(Nx, dx, N, dt, threads, density=None, wavespeed_p=None, wavespeed_s=None, plane="strain", relaxation=None)` | on top of [Simulation](wave.md), the two speeds, the background density and the material's attenuation, rejecting a shear speed above the pressure one, any face that is not `Traction` or `Clamped`, a relaxation beside a pml, an order past 8 and an axis too short for both closures |
+| constructor | `ElasticWave(Nx, dx, N, dt, threads, density=None, wavespeed_p=None, wavespeed_s=None, plane="strain", relaxation=None, attenuation=None)` | on top of [Simulation](wave.md), the two speeds, the background density, the material's attenuation and its nodal scale, rejecting an `attenuation` without a relaxation, off the padded grid or below zero, a shear speed above the pressure one, any face that is not `Traction` or `Clamped`, a relaxation beside a pml, an order past 8 and an axis too short for both closures |
 | attenuation | `Relaxation(quality, band, reference, mechanisms=3)` | the frozen record `relaxation` takes: $Q$ over a band, and the frequency at which the speeds are phase speeds |
 | relaxation fit | `zener(relaxation, dt)` | the `Zener` rates, weights and `unrelaxed` factor, fitted where the step sees the band, raising on a negative weight |
 | unrelaxed moduli | `unrelaxed` | $M_U/M\left(f_r\right)$, the factor on `lame` and `shear`, 1 without a relaxation |
@@ -126,6 +126,14 @@ which is exactly the continuous body at the warped frequency $\tilde{\omega}=2\t
 The relaxed recursion is its own transpose: rescaling each memory variable by $b_l/h_l$, with $h_l=\left(1+a_l\right)/2$, turns the transposed recursion into the forward one, as the time-reversed adjoint of the continuous anelastic equation is the forward equation ([Komatitsch et al. 2016](https://doi.org/10.1093/gji/ggw224)). `define_adjoint_step` is therefore the step itself. `define_adjoint_gradient` holds the memory in strains instead, which is equivalent since the stiffness is pointwise and constant in time, so the stiffness density pairs the relaxed adjoint strain with the stored forward one and the history stays $u$ alone
 
 The price is memory and the fast paths: a relaxed step reads and writes `mechanisms` times `nvoigt` extra grids and takes the plain stress and update pair, since the fused and blocked steps refuse it, as does a `pml`, so the faces take a sponge. The memory cannot be run backwards, its decay turning into growth at the rates $\omega_l$, so of the [sensitivity](sensitivity.md) variants only `sensitivity` and `source_sensitivity` take it. The step also reads the unrelaxed speed, a few percent above `wavespeed_p` at $Q$ of a few tens, which the safety factor on the timestep has to cover
+
+### attenuation
+
+`attenuation` makes the loss a field: a nodal scale $a$ on the weights, $Y_l\to a\,Y_l$, read by every stress point at its storage node, so that $Q\left(\mathbf{x}\right)\approx Q/a\left(\mathbf{x}\right)$ to first order in $1/Q$. The memory then runs at unit weights and the stresses lose $a$ times the unit body's correction, which is linear in $a$
+$$\boldsymbol{\sigma}^n=\boldsymbol{\sigma}_U^n-a\,\mathbf{r}^n,\qquad\mathbf{r}^n=\frac12\sum_lb_l\boldsymbol{\sigma}_U^n+\sum_lh_l\boldsymbol{\zeta}_l^{n-\frac12},\qquad\frac{\textrm{d}C}{\textrm{d}a}=\sum_n\mathbf{r}\left[\boldsymbol{\varepsilon}\left(\lambda\right)\right]^n:\gamma\,\mathbf{C}:\boldsymbol{\varepsilon}\left(u^n\right)$$
+with the correction $\mathbf{r}\left[\boldsymbol{\varepsilon}\left(\lambda\right)\right]$ the adjoint pass forms of its strains with the same recursion run backwards, $\gamma$ the design averaged onto each stress point and the sum over the stress points of the node, each weighted by its norm. `gradients=("attenuation",)` asks for it and `sensitivity` returns it as `"attenuation"`; `examples/fwi/elastic2D_attenuation_fwi_adam.py` recovers $a$ from transmitted waves at a known density
+
+The unrelaxed moduli stay those of the background, so a lossier node also reads a softer relaxed modulus: the dispersion the loss implies, and with it a speed that moves with $a$. Nothing bounds $a$ from above, and a scale past $2/\sum_lb_l$ turns the instantaneous response negative, so clipping it into a box such as $[0,10]$ is left to the driver, as for the design
 
 ## limits
 

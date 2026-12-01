@@ -32,9 +32,9 @@ $$2\mu\sum_d\varepsilon^a_{dd}\varepsilon^b_{dd}+\lambda_\textrm{eff}\,\textrm{t
 **parallelization**
 one thread per grid point, accumulating the inertia density on its component points and the stiffness density on its stress points
 **input args**
-`u0`, `u1`, `u2`: the forward triplet, the stiffness pairing with the middle slot; `l1`: the adjoint field $\boldsymbol{\lambda}^t$; `lam`, `mu`: the Lamé scalars; `mf`: $1/\Delta t^2$, the $\rho_0W/2$ of the inertia chain rule left to the epilogue; `clamped`, `cs`: as forward; `f0..f2`: $1/\Delta x_d$
+`u0`, `u1`, `u2`: the forward triplet, the stiffness pairing with the middle slot; `l1`: the adjoint field $\boldsymbol{\lambda}^t$; `lam`, `mu`: the Lamé scalars; `mf`: $1/\Delta t^2$, the $\rho_0W/2$ of the inertia chain rule left to the epilogue; under `DAMPING_GRADIENT` `md`: $1/(2\Delta t)$; `clamped`, `cs`: as forward; `f0..f2`: $1/\Delta x_d$
 **output args**
-`g_mass`: `NDIM` fields of inertia density, accumulated with `-=`; `g_normal`: the node-family density; `g_shear`: `NPAIRS` fields, `NDIM >= 2` only
+`g_mass`: `NDIM` fields of inertia density, accumulated with `-=`; `g_normal`: the node-family density; `g_shear`: `NPAIRS` fields, `NDIM >= 2` only; under `DAMPING_GRADIENT`, `g_damp`: `NDIM` fields of damping density, the adjoint against the first difference $u^t-u^{t-2}$ on each component point, accumulated with `-=`
 **how?**
 - the inertia density needs no neighbour and no material load, one entry per component point
 - the stiffness densities contract the adjoint strains against the forward ones: `normal_form` on the node, $\mu$ times the two shear strains on each pair point, neither carrying $\gamma$ or $w_s$, which the epilogue holds

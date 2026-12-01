@@ -116,7 +116,9 @@ band.
 generalized Zener body, `-DRELAXATION` memory variables per stress settled in the stress
 pass, fitted by `zener` to a constant Q over a band. The relaxed step is its own transpose,
 so `sensitivity` and `source_sensitivity` take it; the reversing variants, the fused and
-blocked steps and a pml refuse it.
+blocked steps and a pml refuse it. `ElasticWave.attenuation` makes the loss a field: a nodal
+scale on the Zener weights (`-DATTENUATION`, Q ~ quality / attenuation), the memory then run
+at unit weights and the stresses losing the scale times the unit body's correction.
 `anisotropic.AnisotropicElasticWave` is the collocated cell assembly: order 2 only (the
 gather costs `(2r)**(2*ndim)`), but it takes an arbitrary symmetric Voigt `C`, which the
 staggered layout cannot. Both are lossless-reversible with kernel-less Traction/Clamped
@@ -298,6 +300,15 @@ fast axis are packed into leading blocks, so only those blocks and the near-wall
 the general wall path (a warp holding one wall node would otherwise run it for all 32
 lanes). Masked runs (`domain`/`dirichlet`) are not covered: material gradients refuse them
 and `source_sensitivity` falls back to `define_step`, exact at order 2 only.
+
+**`Simulation.gradients`** names further fields to differentiate (`GRADIENTS`: `"damping"` on
+every equation, `"attenuation"` on a relaxed `ElasticWave`). Each name adds
+`-D<NAME>_GRADIENT` and one accumulator, returned under the same key; `misfit_gradient` and
+`response_gradient` then return a dict, `"indicator"` beside those fields. Unnamed, every
+kernel compiles as before (bitwise, same speed, same memory); named, it costs one more
+read-modify-write of a grid per adjoint step. The damping density is the first time
+difference where the inertia takes the second (`damping_gradient_args`, `1 / (2 dt)`), the
+attenuation one the relaxation's correction paired with the forward strains in the stress pass.
 
 All three return gradients with respect to `(mass, stiff)` over the padded grid. Converting
 to a gradient with respect to the design indicator is the caller's chain rule via
