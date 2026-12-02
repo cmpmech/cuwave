@@ -351,7 +351,7 @@ driver (a metalens), which is `examples/tato/`'s shape with `intensity` in place
 `examples/validation/` cross-checks the Maxwell classes against fdtdx: one script runs in a
 separate jax venv and writes `tests/reference/*.npz`, which `FdtdxReferenceTest` replays.
 
-`web/` is the browser demo published to GitHub Pages by `.github/workflows/pages.yml`:
+`site/` is the browser demo published to GitHub Pages by `.github/workflows/pages.yml`:
 `build.sh` concatenates what `cpu.RawModule` compiles (`cpu.hpp`, the stencil table,
 `common.cuh`, `scalar.cu`, order 4 by default) and compiles it with `solver.cpp` to
 WebAssembly twice, `solver.js` and `solver-threads.js` (a pool splitting `fd_kernel`'s

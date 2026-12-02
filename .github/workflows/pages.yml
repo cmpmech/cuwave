@@ -1,12 +1,12 @@
 name: pages
 
-# the browser demo (web/): cuwave's scalar kernels compiled to WebAssembly and
+# the browser demo (site/): cuwave's scalar kernels compiled to WebAssembly and
 # published to GitHub Pages, whose source must be set to "GitHub Actions"
 on:
   push:
     branches: [main]
     paths:
-      - "web/**"
+      - "site/**"
       - "cuwave/kernels/**"
       - "cuwave/stencils.py"
       - ".github/workflows/pages.yml"
@@ -35,14 +35,14 @@ jobs:
       - name: build
         run: |
           pip install numpy
-          EMXX="docker run --rm -v $PWD/web:/src -w /src -u $(id -u):$(id -g) emscripten/emsdk:4.0.10 em++" \
-            bash web/build.sh
-          mkdir site
-          cp -r web/index.html web/demo.js web/gpu.js web/coi.js web/solver.js web/solver-threads.js web/fonts site/
+          EMXX="docker run --rm -v $PWD/site:/src -w /src -u $(id -u):$(id -g) emscripten/emsdk:4.0.10 em++" \
+            bash site/build.sh
+          mkdir _site
+          cp -r site/index.html site/demo.js site/gpu.js site/coi.js site/solver.js site/solver-threads.js site/fonts _site/
 
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: _site
 
   deploy:
     needs: build

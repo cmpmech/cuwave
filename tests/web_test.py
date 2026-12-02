@@ -1,4 +1,4 @@
-"""The browser demo's solver (`web/solver.cpp`) against `simulate`.
+"""The browser demo's solver (`site/solver.cpp`) against `simulate`.
 
 The demo compiles cuwave's own scalar kernels, but drives them with its own C++: the
 margins behind its faces (outside the domain for Neumann, behind held nodes for
@@ -31,7 +31,7 @@ from cuwave.scalar import ScalarWave
 from cuwave.signals import sineburst
 from cuwave.wave import Source, flatten_indices, simulate
 
-WEB = Path(__file__).parent.parent / "web"
+SITE = Path(__file__).parent.parent / "site"
 HAS_COMPILER = shutil.which(os.environ.get("CXX", "c++")) is not None
 NEUMANN, DIRICHLET, ABSORBING = 0, 1, 2
 
@@ -65,7 +65,7 @@ class AgreementTest(unittest.TestCase):
                 "OUT": build,
             }
             subprocess.run(
-                ["bash", WEB / "build.sh", "native"], check=True, env=environment
+                ["bash", SITE / "build.sh", "native"], check=True, env=environment
             )
             solver = ctypes.CDLL(str(Path(build) / f"solver{order}.so"))
             solver.field.restype = ctypes.POINTER(ctypes.c_float)
