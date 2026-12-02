@@ -14,9 +14,9 @@ try { const theme = localStorage.getItem("theme"); if (theme) document.documentE
 <style>
   @font-face { font-family: "CMU Typewriter"; src: url(fonts/cmuntt.otf); } /* fonts/OFL.txt */
   @font-face { font-family: "CMU Typewriter"; font-weight: 700; src: url(fonts/cmuntb.otf); }
-  :root { --fg: #222; --bg: #fff; }
-  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --fg: #ddd; --bg: #190c09; } }
-  :root[data-theme="dark"] { --fg: #ddd; --bg: #190c09; }
+  :root { --fg: #222; --bg: #fff; --link: #2a6fb0; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --fg: #ddd; --bg: #190c09; --link: #6fa8dc; } }
+  :root[data-theme="dark"] { --fg: #ddd; --bg: #190c09; --link: #6fa8dc; }
   html, body { margin: 0; height: 100%; overflow: hidden; touch-action: none; /* no pinch or double-tap zoom */ background: var(--bg); color: var(--fg);
     font: 16px/1.4 "CMU Typewriter", ui-monospace, monospace; }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block;
@@ -43,6 +43,8 @@ try { const theme = localStorage.getItem("theme"); if (theme) document.documentE
   #help.gone { opacity: 0; }
   #help #pitch { margin-top: 1em; font-size: 0.8em; opacity: 0.7; }
   #pitch b { white-space: nowrap; }
+  #pitch a { color: var(--link); padding: 0; }
+  #help:not(.gone) #pitch a { pointer-events: auto; }
   .phone { display: none; }
   @media (max-width: 600px) { .phone { display: inline; } }
   .whole { white-space: nowrap; }
@@ -67,7 +69,7 @@ try { const theme = localStorage.getItem("theme"); if (theme) document.documentE
   <p>click to emit a source</p>
   <p>click &amp; drag to draw an obstacle</p>
   <p>click an edge label to change its boundary condition</p>
-  <p id="pitch"><span id="score"></span>want even higher scores?<br class="phone"> (our highscore: <b>775 B dofs/s</b>)<br class="phone"> <a href="https://github.com/cmpmech/cuwave" style="color:inherit">try</a> <b>pip install cuwave</b></p>
+  <p id="pitch"><span id="score"></span>want even higher scores?<br class="phone"> (our highscore: <b>775 B dofs/s</b>)<br class="phone"> <a href="https://github.com/cmpmech/cuwave" target="_blank" rel="noopener">try</a> <b>pip install cuwave</b></p>
 </div>
 <noscript><p style="padding: 16px">The demo needs JavaScript and WebAssembly.</p></noscript>
 <script src="gpu.js"></script>
